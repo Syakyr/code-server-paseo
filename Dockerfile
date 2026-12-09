@@ -20,7 +20,7 @@
 
 # Pinned by .github/workflows/watch.yml to the newest @getpaseo/cli release.
 # Global so both stages see one source of truth.
-ARG PASEO_VERSION=0.20.2
+ARG PASEO_VERSION=0.20.3
 
 # pi is baked in so a fresh device gets a working agent without a Linuxbrew
 # tree, and so the version is pinned and watched rather than whatever brew
@@ -32,7 +32,7 @@ ARG CODE_SERVER_TAG=resolute
 # Digest of the multi-arch index that CODE_SERVER_TAG pointed at when this pin
 # was written. Bumped by .github/workflows/watch.yml; a published image tag
 # therefore always names one reproducible base.
-ARG CODE_SERVER_DIGEST=sha256:c5d751ae0159d2e413900f661da58dffeb8b5dc41555956952a5d431dbdb19b8
+ARG CODE_SERVER_DIGEST=sha256:23bca64ce61e8469b91f2cb789423bb26b0a298d0e0f6f5499fc9490d4368b2e
 # Every ARG used in a FROM line must be declared before the first FROM: an ARG
 # declared after one is stage-scoped, and a blank base name is the failure.
 ARG CODE_SERVER_REF=${CODE_SERVER_IMAGE}@${CODE_SERVER_DIGEST}
