@@ -32,7 +32,7 @@ ARG CODE_SERVER_TAG=resolute
 # Digest of the multi-arch index that CODE_SERVER_TAG pointed at when this pin
 # was written. Bumped by .github/workflows/watch.yml; a published image tag
 # therefore always names one reproducible base.
-ARG CODE_SERVER_DIGEST=sha256:23bca64ce61e8469b91f2cb789423bb26b0a298d0e0f6f5499fc9490d4368b2e
+ARG CODE_SERVER_DIGEST=sha256:2d1aaba91a57074904ac9643e6fd92f31e54d1f8bc37ad18b2b8c178d18fed92
 # Every ARG used in a FROM line must be declared before the first FROM: an ARG
 # declared after one is stage-scoped, and a blank base name is the failure.
 ARG CODE_SERVER_REF=${CODE_SERVER_IMAGE}@${CODE_SERVER_DIGEST}
