@@ -33,6 +33,55 @@ command -v paseo >/dev/null 2>&1 || warn "paseo is not on PATH"
 home="${PASEO_HOME:-${HOME}/.paseo}"
 mkdir -p "${home}" 2>/dev/null || warn "cannot create PASEO_HOME ${home}"
 
+# Seed a fresh Paseo home with the local STT endpoint. An existing config.json
+# is user state: leave it alone. Set TINYASR_PASEO_STT=false to opt out, or set
+# TINYASR_PASEO_BASE_URL to use an external adapter.
+seed_tinyasr_config() {
+    [ ! -e "${home}/config.json" ] || return 0
+    case "${TINYASR_PASEO_STT:-true}" in
+        0|false|no) return 0 ;;
+    esac
+    case "${TINYASR_ENABLED:-true}" in
+        0|false|no)
+            [ -n "${TINYASR_PASEO_BASE_URL:-}" ] || return 0
+            ;;
+    esac
+
+    listen="${TINYASR_LISTEN:-127.0.0.1:12017}"
+    host="${listen%%:*}"
+    port="${listen##*:}"
+    [ "${host}" = "${listen}" ] && host="127.0.0.1"
+    [ "${host}" = "0.0.0.0" ] && host="127.0.0.1"
+    case "${port}" in
+        ''|*[!0-9]*)
+            [ -n "${TINYASR_PASEO_BASE_URL:-}" ] || return 0
+            port=""
+            ;;
+    esac
+    base_url="${TINYASR_PASEO_BASE_URL:-http://${host}:${port}/v1}"
+    [ -n "${base_url}" ] || return 0
+    if ! CSP_TINYASR_BASE_URL="${base_url}" CSP_TINYASR_CONFIG="${home}/config.json" node -e '
+const fs = require("node:fs");
+const stt = {
+  provider: "openai",
+  baseUrl: process.env.CSP_TINYASR_BASE_URL,
+  model: "tinyasr",
+  language: "en",
+};
+const config = {
+  version: 1,
+  features: {
+    dictation: { stt },
+    voiceMode: { stt },
+  },
+};
+fs.writeFileSync(process.env.CSP_TINYASR_CONFIG, JSON.stringify(config, null, 2) + "\n");
+'; then
+        echo "[90-paseo] WARNING: could not seed TinyASR STT config; Paseo keeps its defaults" >&2
+    fi
+}
+seed_tinyasr_config
+
 # A home volume carried over from an earlier container brings its paseo.pid with
 # it, and Paseo's own staleness test cannot see that. It compares the lock's
 # bootId against /proc/sys/kernel/random/boot_id, which containers inherit from

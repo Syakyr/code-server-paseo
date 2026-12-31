@@ -1,13 +1,9 @@
-# code-server + Paseo in one image
+# code-server + Paseo + TinyASR in one image
 
-[`code-server`](https://github.com/coder/code-server) (VS Code in the browser) with the
-[`Paseo`](https://github.com/getpaseo/paseo) daemon and the [`pi`](https://github.com/earendil-works/pi)
-coding agent installed on top, Paseo started by the image's own startup hook, and
-fish + starship as the shell every terminal opens. One container, one `$HOME`, one
-glibc.
+[`code-server`](https://github.com/coder/code-server) (VS Code in the browser) with [`Paseo`](https://github.com/getpaseo/paseo), [`pi`](https://github.com/earendil-works/pi), and a local [`TinyASR`](https://github.com/dkaraush/tinyasr) adapter. Paseo and TinyASR start from the image's own hooks, and fish + starship provide the shell. One container, one `$HOME`, one glibc.
 
 ```
-ghcr.io/syakyr/code-server-paseo:latest
+ghcr.io/syakyr/code-server-paseo:dev
 ```
 
 [![build-image](https://github.com/syakyr/code-server-paseo/actions/workflows/build-image.yml/badge.svg)](https://github.com/syakyr/code-server-paseo/actions/workflows/build-image.yml)
@@ -38,14 +34,61 @@ So: base = code-server, Paseo installed from npm, one home, one libc.
 docker run -d --name workspace \
   -e PASEO_LISTEN=0.0.0.0:6767 \
   -e PASEO_PASSWORD="$(openssl rand -hex 16)" \
+  -e TINYASR_LISTEN=127.0.0.1:12017 \
   -p 127.0.0.1:10101:8080 \
   -p 127.0.0.1:10102:6767 \
   -v "$PWD/coder:/home/coder" \
-  ghcr.io/syakyr/code-server-paseo:latest
+  ghcr.io/syakyr/code-server-paseo:dev
 ```
 
-code-server on `:10101`, Paseo on `:10102`. See [compose.yml](compose.yml) for a
-version with a persistent Linuxbrew tree and your code mounted in.
+code-server on `:10101`, Paseo on `:10102`, and TinyASR on `127.0.0.1:12017/v1` inside the container. See [compose.yml](compose.yml) for a version with a persistent Linuxbrew tree and your code mounted in.
+
+## TinyASR voice endpoint
+
+The image builds `paseo-tinyasr` directly against [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr). Upstream declares Cargo package `0.1.0` but has no releases or tags, so `TINYASR_COMMIT` is the effective version pin. `watch.yml` tracks both values and includes them in the image pairing.
+
+The default listener is `127.0.0.1:12017`. The image includes the upstream `en-ru-uk` recognizer, Silero VAD, TinyLID, and tinypar assets, so startup does not download models. The adapter accepts PCM16 WAV uploads at `POST /v1/audio/transcriptions` and returns JSON, text, or verbose JSON. Paseo 0.23.2 sends PCM16 mono WAV to this path.
+
+A fresh `$PASEO_HOME` is seeded automatically with these settings. An existing `config.json` is preserved; for an existing home, merge the same settings without replacing unrelated settings:
+
+```json
+{
+  "version": 1,
+  "features": {
+    "dictation": {
+      "stt": {
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:12017/v1",
+        "model": "tinyasr",
+        "language": "en"
+      }
+    },
+    "voiceMode": {
+      "stt": {
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:12017/v1",
+        "model": "tinyasr",
+        "language": "en"
+      }
+    }
+  }
+}
+```
+
+The `baseUrl` is used by the Paseo daemon in this container, so `127.0.0.1` is correct. The first-run seed derives it from `TINYASR_LISTEN`, using loopback when the listener is `0.0.0.0`. Set `TINYASR_PASEO_BASE_URL` to override it, or `TINYASR_PASEO_STT=false` to skip first-run seeding. A phone, desktop client, or separate Paseo container needs a reachable TinyASR address instead.
+
+Set `features.voiceMode.enabled` separately if you want hands-free voice mode. The model supports `en`, `ru`, and `uk`; `language: "auto"` uses TinyLID.
+
+For a direct API check:
+
+```bash
+curl -fsS http://127.0.0.1:12017/health
+curl -fsS -F file=@speech.wav -F model=tinyasr -F language=en http://127.0.0.1:12017/v1/audio/transcriptions
+```
+
+The image sets `PASEO_DICTATION_AUTO_COMMIT_SECONDS=15` because Paseo 0.23.2's OpenAI-compatible dictation provider otherwise prefers a 600-second interval. Override it to tune latency and context; shorter segments can reduce recognition accuracy.
+
+The adapter has no authentication layer. Keep the default loopback listener. If you publish it, set `TINYASR_LISTEN=0.0.0.0:12017`, map only `127.0.0.1` on the host, and keep it on a trusted loopback-only mapping.
 
 ## Gotchas
 
@@ -115,20 +158,18 @@ your user settings; the boot hook will leave it alone from then on.
 
 | Tag | Meaning |
 | --- | --- |
-| `latest` | newest build from `main`: newest `resolute` code-server base + newest Paseo + newest pi |
+| `latest` | newest build from `main`: newest `resolute` code-server base + newest Paseo + newest pi + newest TinyASR commit |
 | `paseo-<x.y.z>` | newest build of that Paseo version |
 | `pi-<x.y.z>` | newest build of that pi version |
 | `cs-<digest12>` | newest build on that code-server base digest |
-| `paseo-<v>-pi<v>-cs-<digest12>` | the triple `watch.yml` probes for; current rather than immutable, see below |
+| `tinyasr-<sha12>` | newest build of that direct upstream TinyASR commit |
+| `paseo-<v>-pi<v>-cs-<digest12>-tinyasr-<sha12>` | the four-part pairing `watch.yml` probes for; current rather than immutable, see below |
 | `dev`, `dev-<sha>` | branch builds, never published from a PR |
 
 `latest` moves only on builds from the default branch, so rebuilding an older pairing
 cannot drag it backwards.
 
-The pairing tag names the three pins, not the image's contents. A Dockerfile change
-that moves no pin re-points it at new content, and the release for it keeps the notes
-it was cut with. Pin an exact digest rather than the tag when the bytes matter
-([#2](https://github.com/Syakyr/code-server-paseo/issues/2) tracks closing that gap).
+The pairing tag names the four upstream facts. A Dockerfile change that moves no pin re-points it at new content, and the release for it keeps the notes it was cut with. Pin an exact digest rather than the tag when the bytes matter ([#2](https://github.com/Syakyr/code-server-paseo/issues/2) tracks closing that gap).
 
 ## Environment
 
@@ -139,34 +180,30 @@ it was cut with. Pin an exact digest rather than the tag when the bytes matter
 | `PASEO_WEB_UI_ENABLED` | `true` | the daemon serves the Paseo web UI itself |
 | `PASEO_HOSTNAMES` | unset | extra DNS names allowed in the `Host` header |
 | `PASEO_HOME` | `$HOME/.paseo` | daemon state; created by the hook if missing |
-| `HEALTHCHECK_URL` | derived | override for the health probe |
+| `PASEO_DICTATION_AUTO_COMMIT_SECONDS` | `15` | dictation commit interval; override to tune latency and context |
+| `HEALTHCHECK_URL` | derived | override for the Paseo health probe |
+| `TINYASR_HEALTHCHECK_URL` | derived from `TINYASR_LISTEN` | override for the TinyASR health probe |
+| `TINYASR_ENABLED` | `true` | set `false` to disable the TinyASR startup hook and first-run Paseo seeding |
+| `TINYASR_PASEO_STT` | `true` | seed a fresh Paseo home with the TinyASR STT settings; existing config is preserved |
+| `TINYASR_PASEO_BASE_URL` | derived from `TINYASR_LISTEN` | override the STT URL used by first-run seeding |
+| `TINYASR_LISTEN` | `127.0.0.1:12017` | use `0.0.0.0:12017` only for an intentional published listener |
+| `TINYASR_MODELS_DIR` | `/opt/tinyasr/models` | must contain the four baked model assets |
+| `TINYASR_THREADS` | `4` | TinyASR recognition threads |
 
 Any `PASEO_*` daemon setting the official image honours works here too, for the same
 reason: the daemon is launched in deployment mode.
 
 ## How the daemon gets started
 
-The base image entrypoint runs every executable in `$ENTRYPOINTD` (default
-`/entrypoint.d`) before it execs `dumb-init` + code-server
-([coder/code-server#5177](https://github.com/coder/code-server/issues/5177)). This
-image drops one script there, [entrypoint.d/90-paseo](entrypoint.d/90-paseo). No
-supervisor, no `s6`, code-server stays PID 1.
+The base image entrypoint runs every executable in `$ENTRYPOINTD` (default `/entrypoint.d`) before it execs `dumb-init` + code-server ([coder/code-server#5177](https://github.com/coder/code-server/issues/5177)). This image drops [entrypoint.d/90-paseo](entrypoint.d/90-paseo) and [entrypoint.d/92-tinyasr](entrypoint.d/92-tinyasr) there. No supervisor, no `s6`, code-server stays PID 1.
 
-That hook obeys three rules, and all three are load-bearing:
+The hooks obey three rules:
 
-1. **Never block.** code-server starts only after every hook returns, so the daemon
-   is backgrounded.
-2. **Never exit non-zero.** The base entrypoint runs hooks under `set -eu`, so a
-   failing hook aborts the container before code-server starts. Losing Paseo must not
-   lose the IDE, so every failure is a warning and `exit 0`.
-3. **Use `paseo daemon run`, not `paseo daemon start`.** `start` is a *managed*
-   launch and `daemonLaunchEnvironment()` deletes every `DAEMON_SETTING_ENV_KEYS`
-   entry from the child environment — `PASEO_LISTEN`, `PASEO_PASSWORD`,
-   `PASEO_WEB_UI_ENABLED` would all be ignored and the daemon would sit on its
-   default port. `run` is deployment mode and keeps the environment.
+- code-server starts only after every hook returns, so the daemons are backgrounded.
+- The base entrypoint runs hooks under `set -eu`; a failing hook aborts startup. A daemon failure leaves the IDE running, so failures are warnings and the hook exits 0.
+- Use `paseo daemon run`, not `paseo daemon start`. `start` is a managed launch and `daemonLaunchEnvironment()` deletes every `DAEMON_SETTING_ENV_KEYS` entry from the child environment, including `PASEO_LISTEN`, `PASEO_PASSWORD`, and `PASEO_WEB_UI_ENABLED`. `run` is deployment mode and keeps the environment.
 
-`scripts/smoke_test.sh` asserts all three, plus that the health probe actually fails
-against a dead endpoint.
+`scripts/smoke_test.sh` asserts all three, plus that the health probe actually fails against a dead endpoint. The TinyASR hook follows the same non-blocking and failure-isolation rules; set `TINYASR_ENABLED=false` to disable it.
 
 A home volume mounted from an earlier container can also arrive holding a
 `paseo.pid`. Paseo decides whether that lock is live from the boot id and then the
@@ -180,56 +217,41 @@ alone, because a second daemon on a shared home is worse than none.
 
 ## Pinning and updates
 
-`Dockerfile` carries all three pins as `ARG`s:
+`Dockerfile` carries the upstream pins as `ARG`s:
 
 ```dockerfile
 ARG CODE_SERVER_TAG=resolute
-ARG CODE_SERVER_DIGEST=sha256:e63d49...
-ARG PASEO_VERSION=0.16.0
-ARG PI_VERSION=1.5.2
+ARG CODE_SERVER_DIGEST=sha256:e729c7580ddf6dd1df9e91f9d7a365b206d87367410e441010d4d8a3456fb95b
+ARG PASEO_VERSION=0.23.2
+ARG PI_VERSION=1.12.0
+ARG TINYASR_VERSION=0.1.0
+ARG TINYASR_COMMIT=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 ```
 
-[watch.yml](.github/workflows/watch.yml) runs every 6 hours, resolves the newest
-`@getpaseo/cli` and `@earendil-works/pi-coding-agent` releases and the current digest
-of `codercom/code-server:resolute`, commits any pin bump, probes GHCR for the pairing
-tag, and dispatches a build when the image is missing. Every upstream is part of the
-pairing tag, so a bump in any one of them rebuilds rather than looking already built.
+[watch.yml](.github/workflows/watch.yml) runs every 6 hours, resolves the newest `@getpaseo/cli` and `@earendil-works/pi-coding-agent` releases, the current digest of `codercom/code-server:resolute`, and the current `dkaraush/tinyasr` main commit plus its Cargo package version. It commits any pin bump, probes GHCR for the pairing tag, and dispatches a build when the image is missing. Every upstream is part of the pairing tag, so a bump in any one of them rebuilds rather than looking already built.
 
 fish and starship are not pins and are not in the pairing tag — see
 [Shell: fish + starship](#shell-fish--starship). A change to the shell setup lands
 with the next build from `main`, which republishes `latest`.
 
-Every published pairing also gets a [GitHub
-release](../../releases) named after it, with what moved since the previous one —
-whether that was Paseo, the code-server base, or neither. The release list is the
-version ledger; `scripts/make_release_notes.sh` renders it and skips a release that
-already exists rather than overwriting hand-written notes.
+Every published pairing also gets a [GitHub release](../../releases) named after it, with what moved since the previous one, whether that was Paseo, pi, TinyASR, the code-server base, or neither. The release list is the version ledger; `scripts/make_release_notes.sh` renders it and skips a release that already exists rather than overwriting hand-written notes.
 
 Resolve the same facts locally:
 
 ```bash
-scripts/resolve_pins.sh --check    # exit 1 when either pin is behind upstream
+scripts/resolve_pins.sh --check    # exit 1 when any pin is behind upstream
 scripts/resolve_pins.sh --all
 ```
 
 ## Development
 
 ```bash
-docker build -t csp:local --build-arg PASEO_VERSION=0.16.0 --build-arg PI_VERSION=1.5.2 .
-scripts/smoke_test.sh csp:local 0.16.0
+docker build -t csp:local .
+scripts/smoke_test.sh csp:local
 ```
 
-The smoke test boots the container and checks both HTTP servers answer, the health
-probe passes live and fails dead, a non-default `PASEO_LISTEN` is discovered, a
-failing Paseo hook does not take code-server down, a stale pid lock from an earlier
-container gets dropped rather than silencing the daemon, and fish is the default
-shell with starship owning the prompt (including that the boot hook does not
-overwrite an explicit default profile).
+The smoke test boots the container and checks that Paseo, code-server, and TinyASR answer over HTTP, including a WAV fixture transcription and first-run Paseo STT configuration. It also checks the health probe, a non-default `PASEO_LISTEN`, a failing Paseo hook, a stale pid lock, and the fish/starship setup.
 
 ## License
 
-MIT for this repo's own code — see [LICENSE](LICENSE). The image installs unmodified
-upstream software: code-server (MIT), Paseo (Apache-2.0), and fish (Apache-2.0) and
-starship (MIT or Apache-2.0) from the Ubuntu archive. The npm licenses are copied at
-build time from the trees actually in the image and ship at
-`/usr/share/licenses/code-server-paseo/`; see [NOTICE](NOTICE).
+MIT for this repo's own code, including the `paseo-tinyasr` adapter, see [LICENSE](LICENSE). The image installs unmodified upstream software: code-server (MIT), Paseo (Apache-2.0), TinyASR and its recognizer/language-ID/tinypar assets (Apache-2.0), Silero VAD (MIT), and fish/starship from the Ubuntu archive. TinyASR's models were trained primarily on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, CC BY 3.0); see the upstream README and dataset card for attribution. The npm and TinyASR license texts are copied at build time from the trees actually in the image. TinyASR's upstream README and the Silero VAD MIT text are included under `/usr/share/licenses/code-server-paseo/licenses/`; see [NOTICE](NOTICE).

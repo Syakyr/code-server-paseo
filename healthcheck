@@ -1,9 +1,9 @@
 #!/bin/sh
-# Paseo daemon health probe.
+# Paseo and TinyASR health probes.
 #
-# Reads the port off PASEO_LISTEN so moving the port does not turn a healthy
-# daemon into a failing container, and exits non-zero when the daemon is not
-# answering — a probe that always returns 0 is worse than no probe.
+# Reads the ports off PASEO_LISTEN and TINYASR_LISTEN so moving a port does not
+# turn a healthy service into a failing container. Each probe exits non-zero
+# when its service is not answering.
 set -eu
 
 listen="${PASEO_LISTEN:-127.0.0.1:6767}"
@@ -13,4 +13,16 @@ port="${listen##*:}"
 [ "${host}" = "0.0.0.0" ] && host="127.0.0.1"
 
 url="${HEALTHCHECK_URL:-http://${host}:${port}/api/health}"
-exec curl -fsS --max-time 5 -o /dev/null "${url}"
+curl -fsS --max-time 5 -o /dev/null "${url}"
+
+if [ "${TINYASR_ENABLED:-true}" != "false" ] && \
+    [ "${TINYASR_ENABLED:-true}" != "0" ] && \
+    [ "${TINYASR_ENABLED:-true}" != "no" ]; then
+    tiny_listen="${TINYASR_LISTEN:-127.0.0.1:12017}"
+    tiny_host="${tiny_listen%%:*}"
+    tiny_port="${tiny_listen##*:}"
+    [ "${tiny_host}" = "${tiny_listen}" ] && tiny_host="127.0.0.1"
+    [ "${tiny_host}" = "0.0.0.0" ] && tiny_host="127.0.0.1"
+    tiny_url="${TINYASR_HEALTHCHECK_URL:-http://${tiny_host}:${tiny_port}/health}"
+    curl -fsS --max-time 5 -o /dev/null "${tiny_url}"
+fi

@@ -4,6 +4,7 @@
 #   docker compose up -d
 #   code-server  -> http://localhost:10101
 #   Paseo        -> http://localhost:10102
+#   TinyASR      -> http://127.0.0.1:12017/v1 inside the container
 #
 # The one gotcha that bites: PASEO_LISTEN defaults to 127.0.0.1:6767 inside the
 # container (right for a Coder coder_app, wrong for a published port). A
@@ -15,8 +16,8 @@ name: code-server-paseo
 
 services:
   workspace:
-    image: ghcr.io/syakyr/code-server-paseo:latest
-    build: .
+    image: ghcr.io/syakyr/code-server-paseo:dev
+    # Add build: . to build locally instead of pulling the registry image.
     container_name: code-server-paseo
     restart: always
     ports:
@@ -29,6 +30,14 @@ services:
       # only reached from inside the container.
       PASEO_LISTEN: "0.0.0.0:6767"
       PASEO_PASSWORD: "change-me"
+      # TinyASR is available to Paseo on container loopback. To publish it,
+      # set TINYASR_LISTEN=0.0.0.0:12017 and add "127.0.0.1:12017:12017"
+      # to ports. The adapter has no authentication layer; keep it private.
+      TINYASR_LISTEN: "127.0.0.1:12017"
+      TINYASR_THREADS: "4"
+      # Seed a fresh Paseo home with this STT endpoint; existing config.json
+      # files are preserved. Set TINYASR_PASEO_BASE_URL for an external adapter.
+      TINYASR_PASEO_STT: "true"
       # DNS names used to reach the daemon; IPs and localhost are allowed.
       # PASEO_HOSTNAMES: "workspace.lan"
     volumes:

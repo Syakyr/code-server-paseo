@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Resolve the two upstream facts this image pins, from the Dockerfile in this
+# Resolve the upstream facts this image pins, from the Dockerfile in this
 # repo. Used by .github/workflows/watch.yml and runnable locally.
 #
-#   scripts/resolve_pins.sh --all             # KEY=VALUE lines for both pins
+#   scripts/resolve_pins.sh --all             # KEY=VALUE lines for all pins
 #   scripts/resolve_pins.sh --paseo-version   # newest @getpaseo/cli release
+#   scripts/resolve_pins.sh --pi-version      # newest pi release
 #   scripts/resolve_pins.sh --cs-digest       # current digest of CODE_SERVER_TAG
+#   scripts/resolve_pins.sh --tinyasr-commit  # current dkaraush/tinyasr main commit
+#   scripts/resolve_pins.sh --tinyasr-version # package version at a commit (default: main)
 #   scripts/resolve_pins.sh --check           # diff upstream vs Dockerfile pins
 #
 # Exit code 1 when a lookup fails or the registry answers something unexpected;
@@ -62,19 +65,38 @@ pi_version() {
         python3 -c 'import json,sys; v=json.load(sys.stdin).get("version",""); sys.exit("no version in npm response") if not v else print(v)'
 }
 
+tinyasr_commit() {
+    # Upstream has no releases or tags. Its main commit is the effective version.
+    http_get "https://api.github.com/repos/dkaraush/tinyasr/commits/main" |
+        python3 -c 'import json,sys; v=json.load(sys.stdin).get("sha",""); sys.exit("no commit in GitHub response") if not v else print(v)'
+}
+
+tinyasr_version() {
+    local ref="${1:-main}"
+    http_get "https://raw.githubusercontent.com/dkaraush/tinyasr/${ref}/Cargo.toml" |
+        python3 -c 'import re,sys; text=sys.stdin.read(); match=re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", text); sys.exit("no package version in upstream Cargo.toml") if not match else print(match.group(1))'
+}
+
 case "${1:---all}" in
     --paseo-version) paseo_version ;;
     --pi-version)    pi_version ;;
     --cs-digest)     cs_digest ;;
+    --tinyasr-commit) tinyasr_commit ;;
+    --tinyasr-version) tinyasr_version "${2:-main}" ;;
     --all)
+        all_tinyasr_commit="$(tinyasr_commit)"
         printf 'PASEO_VERSION=%s\n' "$(paseo_version)"
         printf 'PI_VERSION=%s\n' "$(pi_version)"
         printf 'CODE_SERVER_DIGEST=%s\n' "$(cs_digest)"
+        printf 'TINYASR_VERSION=%s\n' "$(tinyasr_version "$all_tinyasr_commit")"
+        printf 'TINYASR_COMMIT=%s\n' "$all_tinyasr_commit"
         ;;
     --check)
         up_paseo="$(paseo_version)"
         up_pi="$(pi_version)"
         up_digest="$(cs_digest)"
+        up_tinyasr_commit="$(tinyasr_commit)"
+        up_tinyasr_version="$(tinyasr_version "$up_tinyasr_commit")"
         changed=0
         pin() { sed -n -E "s|^ARG $1=(.*)$|\1|p" "$DOCKERFILE" | head -1; }
         report() { # name upstream pinned
@@ -89,12 +111,14 @@ case "${1:---all}" in
         report paseo "$(paseo_version)" "$(pin PASEO_VERSION)"
         report pi    "$(pi_version)"    "$(pin PI_VERSION)"
         report base  "$(cs_digest)"     "$(pin CODE_SERVER_DIGEST)"
+        report tinyasr-version "$up_tinyasr_version" "$(pin TINYASR_VERSION)"
+        report tinyasr-commit "$up_tinyasr_commit" "$(pin TINYASR_COMMIT)"
         [ ! -s "$TMPDIR_CHANGED" ] || changed=1
         rm -f "$TMPDIR_CHANGED"
         exit "$changed"
         ;;
     *)
-        echo "usage: $0 [--all|--paseo-version|--pi-version|--cs-digest|--check]" >&2
+        echo "usage: $0 [--all|--paseo-version|--pi-version|--cs-digest|--tinyasr-commit|--tinyasr-version [ref]|--check]" >&2
         exit 2
         ;;
 esac

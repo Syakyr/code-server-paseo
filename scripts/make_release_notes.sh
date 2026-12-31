@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Render release notes for one published pairing, to stdout.
 #
-#   scripts/make_release_notes.sh --tag paseo-0.16.0-cs-e63d49eee8a1 \
-#       --paseo 0.16.0 --cs-digest sha256:... --cs-short e63d49eee8a1 \
+#   scripts/make_release_notes.sh --tag paseo-0.16.0-pi1.5.2-cs-e63d49eee8a1-tinyasr-c2e03f26442a \
+#       --paseo 0.16.0 --pi 1.5.2 --tinyasr 0.1.0 \
+#       --tinyasr-commit c2e03f26442ab2e4b9e14c3919a85eede2f86d84 --tinyasr-short c2e03f26442a \
+#       --cs-digest sha256:... --cs-short e63d49eee8a1 \
 #       --cs-version 4.145.2 --image ghcr.io/syakyr/code-server-paseo:paseo-... \
 #       --digest sha256:... --size-bytes 412345678 --prev-tag paseo-0.15.0-cs-... \
 #       --run-url https://github.com/.../actions/runs/123
@@ -11,7 +13,7 @@
 # because the question a reader has is "did Paseo move, or did the base?".
 set -euo pipefail
 
-TAG="" PASEO="" PI="" CS_DIGEST="" CS_SHORT="" CS_VERSION="" IMAGE="" DIGEST=""
+TAG="" PASEO="" PI="" TINYASR="" TINYASR_COMMIT="" TINYASR_SHORT="" CS_DIGEST="" CS_SHORT="" CS_VERSION="" IMAGE="" DIGEST=""
 SIZE="" PREV="" RUN="" REPO=""
 
 while [ $# -gt 0 ]; do
@@ -19,6 +21,9 @@ while [ $# -gt 0 ]; do
         --tag) TAG="$2" ;;
         --paseo) PASEO="$2" ;;
         --pi) PI="$2" ;;
+        --tinyasr) TINYASR="$2" ;;
+        --tinyasr-commit) TINYASR_COMMIT="$2" ;;
+        --tinyasr-short) TINYASR_SHORT="$2" ;;
         --cs-digest) CS_DIGEST="$2" ;;
         --cs-short) CS_SHORT="$2" ;;
         --cs-version) CS_VERSION="$2" ;;
@@ -38,12 +43,19 @@ done
     exit 2
 }
 
-# A pairing tag is paseo-<version>-cs-<digest12>; pull both halves back out of
-# the previous one so the diff is against what was actually published. Anything
+# A pairing tag is paseo-<version>-pi<version>-cs-<digest12>-tinyasr-<sha12>.
+# Pull the previous values back out so the diff is against what was published.
+# Legacy pairings without TinyASR remain readable. Anything
 # that does not parse — including an API error body leaking through — is treated
 # as "no previous release" rather than printed verbatim.
-prev_paseo="" prev_short="" prev_pi=""
+prev_paseo="" prev_short="" prev_pi="" prev_tinyasr=""
 case "$PREV" in
+    paseo-*-pi*-cs-*-tinyasr-*)
+        prev_paseo="$(printf '%s\n' "$PREV" | sed -n -E 's|^paseo-(.+)-pi([^-]+)-cs-([0-9a-f]+)-tinyasr-([0-9a-f]+)$|\1|p')"
+        prev_pi="$(printf '%s\n' "$PREV" | sed -n -E 's|^paseo-.+-pi([^-]+)-cs-([0-9a-f]+)-tinyasr-[0-9a-f]+$|\1|p')"
+        prev_short="$(printf '%s\n' "$PREV" | sed -n -E 's|^paseo-.+-pi[^-]+-cs-([0-9a-f]+)-tinyasr-[0-9a-f]+$|\1|p')"
+        prev_tinyasr="$(printf '%s\n' "$PREV" | sed -n -E 's|^paseo-.+-tinyasr-([0-9a-f]+)$|\1|p')"
+        ;;
     paseo-*-pi*-cs-*)
         prev_paseo="$(printf '%s\n' "$PREV" | sed -n -E 's|^paseo-(.+)-pi([^-]+)-cs-([0-9a-f]+)$|\1|p')"
         prev_pi="$(printf '%s\n' "$PREV" | sed -n -E 's|^paseo-.+-pi([^-]+)-cs-([0-9a-f]+)$|\1|p')"
@@ -68,6 +80,14 @@ else
         if [ -n "$moved" ]; then moved="${moved}; "; fi
         moved="${moved}pi ${prev_pi} → ${PI}"
     fi
+    if [ -n "$TINYASR_SHORT" ] && [ "$prev_tinyasr" != "$TINYASR_SHORT" ]; then
+        if [ -n "$moved" ]; then moved="${moved}; "; fi
+        if [ -n "$prev_tinyasr" ]; then
+            moved="${moved}tinyASR ${prev_tinyasr} → ${TINYASR_SHORT}"
+        else
+            moved="${moved}tinyASR ${TINYASR_SHORT} added"
+        fi
+    fi
     if [ -n "$prev_short" ] && [ "$prev_short" != "$CS_SHORT" ]; then
         if [ -n "$moved" ]; then moved="${moved}; "; fi
         moved="${moved}code-server base ${prev_short} → ${CS_SHORT}"
@@ -86,7 +106,7 @@ else
 fi
 
 cat <<EOF
-code-server and the [Paseo](https://github.com/getpaseo/paseo) daemon in one workspace image: one home directory, one glibc, Paseo started by the image's own \`/entrypoint.d\` hook.
+code-server, the [Paseo](https://github.com/getpaseo/paseo) daemon, and a local [TinyASR](https://github.com/dkaraush/tinyasr) adapter in one workspace image: one home directory, one glibc, with Paseo and TinyASR started by the image's own \`/entrypoint.d\` hooks.
 
 **What moved since ${PREV:-nothing}:** ${moved}
 
@@ -97,6 +117,11 @@ code-server and the [Paseo](https://github.com/getpaseo/paseo) daemon in one wor
 **pi** ${PI:-not baked in}
   npm: https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/${PI:-latest}
   Upstream: https://github.com/earendil-works/pi
+
+**tinyASR** ${TINYASR:-not baked in}
+  Upstream: https://github.com/dkaraush/tinyasr
+  Commit: \`${TINYASR_COMMIT:-unknown}\`
+  Endpoint: \`http://127.0.0.1:12017/v1\` (adapter: \`paseo-tinyasr\`)
 
 **code-server** ${CS_VERSION:-see \`code-server --version\` in the image}
   Upstream: https://github.com/coder/code-server
@@ -112,11 +137,11 @@ ${IMAGE}
 | --- | --- |
 | Digest | \`${DIGEST:-not captured}\` |${size_row}
 | Platforms | \`linux/amd64\`, \`linux/arm64\` |
-| Also tagged | \`paseo-${PASEO}\`, \`pi-${PI}\`, \`cs-${CS_SHORT}\`, \`latest\`, \`dev\` |
+| Also tagged | \`paseo-${PASEO}\`, \`pi-${PI}\`, \`cs-${CS_SHORT}\`, \`tinyasr-${TINYASR_SHORT}\`, \`latest\`, \`dev\` |
 
 ## Provenance
 
-Built by [this Actions run](${RUN:-.}) from the pins in [\`Dockerfile\`](${REPO_URL}/blob/HEAD/Dockerfile): \`ARG PASEO_VERSION=${PASEO}\`, \`ARG CODE_SERVER_DIGEST=${CS_DIGEST:-sha256:${CS_SHORT}...}\`. The smoke test asserts both servers answer over HTTP, that the health probe fails against a dead endpoint, and that a failing Paseo hook does not take code-server down.
+Built by [this Actions run](${RUN:-.}) from the pins in [\`Dockerfile\`](${REPO_URL}/blob/HEAD/Dockerfile): \`ARG PASEO_VERSION=${PASEO}\`, \`ARG PI_VERSION=${PI}\`, \`ARG TINYASR_VERSION=${TINYASR}\`, \`ARG TINYASR_COMMIT=${TINYASR_COMMIT}\`, \`ARG CODE_SERVER_DIGEST=${CS_DIGEST:-sha256:${CS_SHORT}...}\`. The smoke test asserts that Paseo, code-server, and TinyASR answer over HTTP, that a WAV fixture transcription succeeds, that the health probe fails against a dead endpoint, and that a failing Paseo hook does not take code-server down.
 
 See the [README](${REPO_URL}/blob/HEAD/README.md) for the two gotchas that bite on first run: \`PASEO_LISTEN\` must be \`0.0.0.0:6767\` for a published port, and Paseo's agent CLIs are not in the image.
 EOF

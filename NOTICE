@@ -2,14 +2,10 @@ code-server-paseo
 Copyright (c) 2026 Syakyr Surani
 
 This repository and its own code (Dockerfile, entrypoint hook, health probe,
-scripts, workflows, documentation) are licensed under the MIT License — see
+scripts, workflows, documentation) are licensed under the MIT License, see
 LICENSE.
 
-This image installs and redistributes unmodified upstream software. Their
-licenses are listed below. The npm components' texts are copied at build time
-from the trees actually present in the image and ship at
-/usr/share/licenses/code-server-paseo/; the apt components carry their own
-machine-readable copyright file from the Ubuntu archive.
+This image installs and redistributes upstream software. Their licenses are listed below. The local TinyASR HTTP adapter is repository code under the MIT license; the upstream library and model contents are unmodified. The npm components' texts are copied at build time from the trees actually present in the image. TinyASR's upstream README and the Silero VAD MIT text are included under /usr/share/licenses/code-server-paseo/licenses/; the apt components carry their own machine-readable copyright file from the Ubuntu archive.
 
 --------------------------------------------------------------------------------
 Third-party components shipped in the image
@@ -41,6 +37,17 @@ Paseo (@getpaseo/cli, @getpaseo/server and their workspace dependencies)
   Upstream  https://github.com/getpaseo/paseo
   In image  /opt/paseo (unmodified npm releases)
   Text      licenses/paseo-LICENSE
+
+TinyASR (dkaraush/tinyasr and model assets)
+  License   Apache-2.0; Silero VAD is MIT
+  Upstream  https://github.com/dkaraush/tinyasr
+  In image  /opt/tinyasr/models (unmodified upstream assets)
+  Text      licenses/tinyasr-LICENSE, licenses/tinyasr-README.md,
+            licenses/silero-vad-LICENSE
+  Adapter   /usr/local/bin/paseo-tinyasr (MIT, this repository)
+  Attribution  Models were trained primarily on YODAS v3 (ESPnet, CC BY 3.0);
+               see https://huggingface.co/datasets/espnet/yodas3 and the
+               upstream README for per-source attribution. Silero VAD is MIT.
 
 pi (@earendil-works/pi-coding-agent)
   License   MIT, per the package.json license field

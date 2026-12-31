@@ -1,5 +1,6 @@
 # local state, never source
 scratch/
+target/
 *.log
 __pycache__/
 

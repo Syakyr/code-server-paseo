@@ -1,0 +1,40 @@
+#!/bin/sh
+# Start the local TinyASR adapter without delaying code-server.
+set -eu
+
+case "${TINYASR_ENABLED:-true}" in
+    0|false|no) exit 0 ;;
+esac
+
+warn() {
+    echo "[92-tinyasr] WARNING: $*, code-server continues without TinyASR" >&2
+    exit 0
+}
+
+command -v paseo-tinyasr >/dev/null 2>&1 || warn "paseo-tinyasr is not on PATH"
+
+listen="${TINYASR_LISTEN:-127.0.0.1:12017}"
+host="${listen%%:*}"
+port="${listen##*:}"
+[ "${host}" = "${listen}" ] && host="127.0.0.1"
+probe_host="${host}"
+[ "${probe_host}" = "0.0.0.0" ] && probe_host="127.0.0.1"
+case "${port}" in
+    ''|*[!0-9]*) warn "TINYASR_LISTEN must be host:port" ;;
+esac
+
+models="${TINYASR_MODELS_DIR:-/opt/tinyasr/models}"
+for asset in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do
+    [ -s "${models}/${asset}" ] || warn "missing model asset ${models}/${asset}"
+done
+
+if command -v curl >/dev/null 2>&1 && \
+    curl -fsS --max-time 1 -o /dev/null "http://${probe_host}:${port}/health" 2>/dev/null; then
+    echo "[92-tinyasr] already answering on ${probe_host}:${port}; not launching a second server"
+    exit 0
+fi
+
+threads="${TINYASR_THREADS:-4}"
+nohup paseo-tinyasr --host "${host}" --port "${port}" --models "${models}" --threads "${threads}" &
+echo "[92-tinyasr] TinyASR launched on ${listen} (pid $!)"
+exit 0
