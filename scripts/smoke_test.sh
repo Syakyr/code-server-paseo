@@ -2,26 +2,32 @@
 # Smoke test a code-server-paseo image end to end.
 #
 # Usage:
-#   scripts/smoke_test.sh <image> [paseo_version]
+#   scripts/smoke_test.sh <image> [paseo_version] [pi_version] [tinyasr_version] [tinyasr_commit]
 #
 # Runs against $DOCKER (default: docker). Covers:
 #   1. paseo runs and reports the exact pinned version (not "some" version)
 #   2. code-server is still present and reports a version
 #   3. the entrypoint hook is in place and executable
 #   4. license texts ship inside the image
-#   5. the container boots and BOTH servers answer over HTTP
+#   5. the container boots and Paseo, code-server, and TinyASR answer over HTTP
+#   5a. a fresh Paseo home is seeded with the TinyASR STT configuration
+#   5b. TinyASR transcribes a WAV fixture through its OpenAI-compatible endpoint
 #   6. the built-in healthcheck passes against the live daemon
 #   7. the healthcheck FAILS against a dead endpoint (a probe that always
 #      returns 0 is worse than no probe)
 #   8. the healthcheck discovers a non-default PASEO_LISTEN port on its own
-#   9. a Paseo failure does not take code-server down with it
+#   9. daemon hook failures do not take code-server down with them
 #  10. fish is the default shell and starship owns the prompt
 #  11. a stale pid lock left by an earlier container does not silence the daemon
 set -euo pipefail
 
-IMAGE="${1:?usage: smoke_test.sh <image> [paseo_version] [pi_version]}"
+IMAGE="${1:?usage: smoke_test.sh <image> [paseo_version] [pi_version] [tinyasr_version] [tinyasr_commit]}"
 PASEO_VERSION="${2:-}"
 PI_VERSION="${3:-}"
+TINYASR_VERSION="${4:-}"
+TINYASR_COMMIT="${5:-}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FIXTURE="${SCRIPT_DIR}/fixtures/jfk.wav"
 DOCKER="${DOCKER:-docker}"
 
 CID=""
@@ -39,6 +45,18 @@ wait_http() { # url attempts -> sets CODE
         # code-server redirects to /login (302/307) when auth is on; Paseo
         # answers 200 on /api/health.
         case "$CODE" in 2?? | 301 | 302 | 307) return 0 ;; esac
+        sleep 1
+    done
+    return 1
+}
+
+wait_tinyasr() { # container attempts -> health endpoint must answer
+    local cid="$1" attempts="${2:-60}" i
+    for i in $(seq 1 "$attempts"); do
+        if "$DOCKER" exec "$cid" curl -fs --max-time 2 -o /dev/null \
+            http://127.0.0.1:12017/health 2>/dev/null; then
+            return 0
+        fi
         sleep 1
     done
     return 1
@@ -63,6 +81,23 @@ if [ -n "$PI_VERSION" ]; then
 fi
 pass "pi CLI runs and reports the expected version"
 
+# 1c. TinyASR adapter and exact upstream pin --------------------------------
+tinyout="$("$DOCKER" run --rm --entrypoint paseo-tinyasr "$IMAGE" --version 2>&1 | tail -1)"
+echo "  TinyASR: $tinyout"
+if [ -n "$TINYASR_VERSION" ]; then
+    case "$tinyout" in
+        *"tinyasr ${TINYASR_VERSION}"*) ;;
+        *) fail "expected TinyASR ${TINYASR_VERSION}, got ${tinyout}" ;;
+    esac
+fi
+if [ -n "$TINYASR_COMMIT" ]; then
+    case "$tinyout" in
+        *"${TINYASR_COMMIT}"*) ;;
+        *) fail "expected TinyASR commit ${TINYASR_COMMIT}, got ${tinyout}" ;;
+    esac
+fi
+pass "TinyASR adapter runs and reports the expected upstream pin"
+
 # 2. code-server still there -------------------------------------------------
 # No `| head -1` here: this script runs with pipefail, and code-server prints
 # several lines, so closing the pipe early fails the pipeline with SIGPIPE.
@@ -73,8 +108,8 @@ pass "code-server runs"
 
 # 3. entrypoint hook ---------------------------------------------------------
 "$DOCKER" run --rm --entrypoint sh "$IMAGE" -c \
-    'test -x /entrypoint.d/90-paseo && test -x /usr/local/bin/paseo-healthcheck' ||
-    fail "/entrypoint.d/90-paseo or the health probe is missing/not executable"
+    'test -x /entrypoint.d/90-paseo && test -x /entrypoint.d/92-tinyasr && test -x /usr/local/bin/paseo-healthcheck' ||
+    fail "an entrypoint hook or the health probe is missing/not executable"
 pass "entrypoint hook and health probe present"
 
 # 4. license redistribution --------------------------------------------------
@@ -82,16 +117,47 @@ pass "entrypoint hook and health probe present"
     d=/usr/share/licenses/code-server-paseo
     test -s "$d/NOTICE"
     test -s "$d/licenses/paseo-LICENSE"
+    test -s "$d/licenses/tinyasr-LICENSE"
+    test -s "$d/licenses/tinyasr-README.md"
+    test -s "$d/licenses/silero-vad-LICENSE"
     test -s "$d/licenses/code-server-LICENSE"' ||
     fail "NOTICE or license texts missing from the image"
-pass "redistribution notices present (NOTICE + 2 license texts)"
+pass "redistribution notices and license texts present"
 
-# 5. both servers answer -----------------------------------------------------
+# 5. all three HTTP services answer ------------------------------------------
 CID="$("$DOCKER" run -d --rm -e PASEO_LISTEN=0.0.0.0:6767 \
     -p 127.0.0.1:18080:8080 -p 127.0.0.1:16767:6767 "$IMAGE")"
 wait_http http://127.0.0.1:16767/api/health 60 ||
     fail "paseo /api/health never answered 200 (last: ${CODE})"
 pass "paseo daemon serves /api/health"
+"$DOCKER" exec "$CID" node -e '
+const fs = require("node:fs");
+const home = process.env.PASEO_HOME || `${process.env.HOME}/.paseo`;
+const config = JSON.parse(fs.readFileSync(`${home}/config.json`, "utf8"));
+for (const feature of ["dictation", "voiceMode"]) {
+  const stt = config.features?.[feature]?.stt;
+  if (stt?.provider !== "openai" || stt?.baseUrl !== "http://127.0.0.1:12017/v1" ||
+      stt?.model !== "tinyasr" || stt?.language !== "en") {
+    throw new Error(`missing TinyASR ${feature} STT configuration`);
+  }
+}
+' || fail "fresh Paseo home was not configured for TinyASR"
+pass "fresh Paseo home is configured for TinyASR"
+wait_tinyasr "$CID" 90 ||
+    fail "TinyASR /health did not answer (container ${CID})"
+pass "TinyASR server starts from the image entrypoint"
+"$DOCKER" cp "$FIXTURE" "$CID:/tmp/csp-smoke.wav" ||
+    fail "could not copy the speech fixture into the container"
+transcript="$("$DOCKER" exec "$CID" curl -fsS --max-time 300 \
+    -F "file=@/tmp/csp-smoke.wav;type=audio/wav" \
+    -F model=tinyasr \
+    -F language=en \
+    -F response_format=json \
+    http://127.0.0.1:12017/v1/audio/transcriptions)" ||
+    fail "TinyASR transcription request failed"
+printf '%s' "$transcript" | python3 -c 'import json,sys; data=json.load(sys.stdin); assert isinstance(data.get("text"), str) and data["text"].strip(); assert data.get("language") == "en"' ||
+    fail "TinyASR returned an invalid transcription response: ${transcript}"
+pass "TinyASR transcribes a WAV fixture through the OpenAI-compatible endpoint"
 wait_http http://127.0.0.1:18080/ 60 ||
     fail "code-server never answered (last: ${CODE})"
 pass "code-server serves its login/start page"
@@ -107,12 +173,18 @@ if "$DOCKER" exec -e HEALTHCHECK_URL="http://127.0.0.1:9/api/health" \
     fail "healthcheck returned 0 against a dead endpoint"
 fi
 pass "built-in healthcheck fails against a dead endpoint"
+if "$DOCKER" exec -e TINYASR_LISTEN=127.0.0.1:9 \
+        "$CID" /usr/local/bin/paseo-healthcheck >/dev/null 2>&1; then
+    fail "healthcheck returned 0 against a dead TinyASR endpoint"
+fi
+pass "built-in healthcheck fails against a dead TinyASR endpoint"
 
 # 8. healthcheck follows PASEO_LISTEN ----------------------------------------
 # Regression guard: a probe pinned to :6767 reports a healthy daemon as dead
 # the moment the operator moves the port.
 "$DOCKER" rm -f "$CID" >/dev/null 2>&1 || true
 CID="$("$DOCKER" run -d --rm -e PASEO_LISTEN=0.0.0.0:16767 \
+    -e TINYASR_ENABLED=false \
     -p 127.0.0.1:16767:16767 "$IMAGE")"
 wait_http http://127.0.0.1:16767/api/health 60 ||
     fail "paseo on the non-default port never came up (last: ${CODE})"
@@ -120,13 +192,15 @@ wait_http http://127.0.0.1:16767/api/health 60 ||
     fail "healthcheck did not discover the non-default PASEO_LISTEN port"
 pass "healthcheck discovers a non-default PASEO_LISTEN port"
 
-# 9. a Paseo failure must not kill code-server -------------------------------
+# 9. daemon hook failures do not take code-server down with them
 # The base entrypoint runs hooks under `set -eu`, so a hook that exits non-zero
 # aborts the container before code-server starts. Our hook therefore always
 # exits 0. This drives it down that path with an uncreatable PASEO_HOME: the
-# daemon cannot start, the IDE must still come up.
+# daemon cannot start, the IDE must still come up. The TinyASR hook is driven
+# down the same path with an uncreatable model directory.
 "$DOCKER" rm -f "$CID" >/dev/null 2>&1 || true
 CID="$("$DOCKER" run -d --rm -e PASEO_LISTEN=0.0.0.0:6767 \
+    -e TINYASR_MODELS_DIR=/proc/forbidden \
     -e PASEO_HOME=/proc/forbidden \
     -p 127.0.0.1:18080:8080 "$IMAGE")"
 wait_http http://127.0.0.1:18080/ 90 ||
@@ -134,7 +208,9 @@ wait_http http://127.0.0.1:18080/ 90 ||
 "$DOCKER" logs "$CID" >"${TMPDIR:-/tmp}/csp-smoke.log" 2>&1 || true
 grep -q "90-paseo" "${TMPDIR:-/tmp}/csp-smoke.log" ||
     fail "the paseo hook never ran"
-pass "code-server survives a paseo hook that cannot start the daemon"
+grep -q "92-tinyasr" "${TMPDIR:-/tmp}/csp-smoke.log" ||
+    fail "the TinyASR hook did not run"
+pass "code-server survives daemon hooks that cannot start"
 
 # 10. fish + starship --------------------------------------------------------
 # Four separate levers, because the binaries existing is not the same thing as a

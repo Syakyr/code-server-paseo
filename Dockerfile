@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
 #
-# code-server + Paseo in one workspace image.
+# code-server + Paseo + TinyASR in one workspace image.
 #
 # Base is code-server's stable-channel tag (`resolute`), pinned by digest below.
-# Paseo is installed from npm on top. One image, one $HOME, one glibc — which is
+# Paseo is installed from npm and the TinyASR adapter is built from direct
+# upstream source on top. One image, one $HOME, one glibc, which is
 # the whole reason this exists:
 #
 #   - A separate Paseo container (ghcr.io/getpaseo/paseo, Debian bookworm,
@@ -14,9 +15,9 @@
 #   - A Coder workspace template wants exactly this: one image, code-server as
 #     the built-in app, Paseo as a coder_app behind Coder auth.
 #
-# The daemon is started by /entrypoint.d/90-paseo, a hook the upstream image
-# already runs before it execs code-server (coder/code-server#5177). No
-# supervisor is added and code-server stays PID 1 under dumb-init.
+# The daemons are started by /entrypoint.d hooks that the upstream image runs
+# before it execs code-server (coder/code-server#5177). No supervisor is added
+# and code-server stays PID 1 under dumb-init.
 
 # Pinned by .github/workflows/watch.yml to the newest @getpaseo/cli release.
 # Global so both stages see one source of truth.
@@ -26,6 +27,14 @@ ARG PASEO_VERSION=0.23.2
 # tree, and so the version is pinned and watched rather than whatever brew
 # happens to have. Same package pi-image installs.
 ARG PI_VERSION=1.12.0
+
+# TinyASR upstream is a library, not an HTTP server. This image builds a small
+# adapter around it and pins the exact source commit because upstream has no
+# releases or tags. TINYASR_VERSION is checked against upstream Cargo.toml.
+ARG TINYASR_VERSION=0.1.0
+ARG TINYASR_COMMIT=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+# Multi-architecture index digest for the Rust build stage.
+ARG TINYASR_RUST_IMAGE=rust:1.91-slim-bookworm@sha256:8514999d4786ef12efe89239e86b3d0a021b94b9d35108c8efe6c79ca7dc1a65
 
 ARG CODE_SERVER_IMAGE=codercom/code-server
 ARG CODE_SERVER_TAG=resolute
@@ -67,10 +76,56 @@ RUN set -eux; \
     test "${installed}" = "${PI_VERSION}"; \
     npm cache clean --force
 
+# Build the adapter against the direct upstream source. A filtered sparse
+# checkout avoids downloading the other language packs; only the model files
+# used by this image are fetched. The full commit is checked here.
+FROM ${TINYASR_RUST_IMAGE} AS tinyasr
+
+ARG TINYASR_VERSION
+ARG TINYASR_COMMIT
+RUN set -eux; \
+    test -n "${TINYASR_VERSION}" || { echo "TINYASR_VERSION build-arg is required"; exit 1; }; \
+    test -n "${TINYASR_COMMIT}" || { echo "TINYASR_COMMIT build-arg is required"; exit 1; }; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates git gzip build-essential; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /src/scratch; \
+    git init -q /src/scratch/tinyasr; \
+    git -C /src/scratch/tinyasr remote add origin https://github.com/dkaraush/tinyasr.git; \
+    git -C /src/scratch/tinyasr sparse-checkout init --no-cone; \
+    git -C /src/scratch/tinyasr sparse-checkout set --no-cone \
+      Cargo.toml src include LICENSE README.md \
+      models/en-ru-uk.tzf.gz models/silero_vad.onnx.gz \
+      models/tinylid.bin.gz models/tinypar.tpar.gz; \
+    git -C /src/scratch/tinyasr fetch -q --filter=blob:none --depth 1 origin "${TINYASR_COMMIT}"; \
+    git -C /src/scratch/tinyasr checkout -q --detach FETCH_HEAD; \
+    test "$(git -C /src/scratch/tinyasr rev-parse HEAD)" = "${TINYASR_COMMIT}"; \
+    grep -F "version = \"${TINYASR_VERSION}\"" /src/scratch/tinyasr/Cargo.toml; \
+    rm -rf /src/scratch/tinyasr/.git
+
+RUN set -eux; \
+    mkdir -p /out/models; \
+    for name in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do \
+      gzip -dc "/src/scratch/tinyasr/models/${name}.gz" > "/out/models/${name}"; \
+      test -s "/out/models/${name}"; \
+    done
+
+COPY tinyasr-server /src/adapter
+RUN set -eux; \
+    export TINYASR_UPSTREAM_VERSION="${TINYASR_VERSION}"; \
+    export TINYASR_UPSTREAM_COMMIT="${TINYASR_COMMIT}"; \
+    cargo test --release --locked --manifest-path /src/adapter/Cargo.toml; \
+    cargo build --release --locked --manifest-path /src/adapter/Cargo.toml; \
+    cp /src/adapter/target/release/paseo-tinyasr /out/paseo-tinyasr; \
+    /out/paseo-tinyasr --version | grep -F "tinyasr ${TINYASR_VERSION}"; \
+    /out/paseo-tinyasr --version | grep -F "${TINYASR_COMMIT}"
+
 FROM ${CODE_SERVER_REF}
 
 ARG PASEO_VERSION
 ARG PI_VERSION
+ARG TINYASR_VERSION
+ARG TINYASR_COMMIT
 USER root
 
 # fish as the workspace shell, starship as its prompt.
@@ -115,6 +170,11 @@ ENV SHELL=/usr/bin/fish
 # bundled node is the runtime the image already ships and runs on.
 COPY --from=pack /opt/paseo /opt/paseo
 COPY --from=pack /opt/pi /opt/pi
+COPY --from=tinyasr /out/paseo-tinyasr /usr/local/bin/paseo-tinyasr
+COPY --from=tinyasr /out/models /opt/tinyasr/models
+COPY --from=tinyasr /src/scratch/tinyasr/LICENSE /usr/share/licenses/code-server-paseo/licenses/tinyasr-LICENSE
+COPY --from=tinyasr /src/scratch/tinyasr/README.md /usr/share/licenses/code-server-paseo/licenses/tinyasr-README.md
+COPY tinyasr-server/SILERO-VAD-LICENSE /usr/share/licenses/code-server-paseo/licenses/silero-vad-LICENSE
 RUN set -eux; \
     test -x /usr/lib/code-server/lib/node; \
     ln -sf /usr/lib/code-server/lib/node /usr/local/bin/node; \
@@ -122,7 +182,9 @@ RUN set -eux; \
     ln -sf /opt/pi/bin/pi /usr/local/bin/pi; \
     node --version; \
     paseo --version | grep -q "${PASEO_VERSION}"; \
-    pi --version | grep -q "${PI_VERSION}"
+    pi --version | grep -q "${PI_VERSION}"; \
+    paseo-tinyasr --version | grep -q "tinyasr ${TINYASR_VERSION}"; \
+    paseo-tinyasr --version | grep -q "${TINYASR_COMMIT}"
 
 # License texts come from the trees already in the image rather than vendored
 # copies, so they cannot drift from what is actually shipped.
@@ -130,6 +192,7 @@ COPY NOTICE /usr/share/licenses/code-server-paseo/NOTICE
 COPY etc/fish/conf.d/starship.fish /etc/fish/conf.d/starship.fish
 COPY entrypoint.d/90-paseo /entrypoint.d/90-paseo
 COPY entrypoint.d/91-fish-default /entrypoint.d/91-fish-default
+COPY entrypoint.d/92-tinyasr /entrypoint.d/92-tinyasr
 COPY healthcheck /usr/local/bin/paseo-healthcheck
 RUN set -eux; \
     dest=/usr/share/licenses/code-server-paseo; \
@@ -137,6 +200,9 @@ RUN set -eux; \
     test -s "$dest/NOTICE"; \
     test -s /opt/paseo/lib/node_modules/@getpaseo/cli/LICENSE; \
     cp /opt/paseo/lib/node_modules/@getpaseo/cli/LICENSE "$dest/licenses/paseo-LICENSE"; \
+    test -s "$dest/licenses/tinyasr-LICENSE"; \
+    test -s "$dest/licenses/tinyasr-README.md"; \
+    test -s "$dest/licenses/silero-vad-LICENSE"; \
     test -s /usr/lib/code-server/LICENSE; \
     cp /usr/lib/code-server/LICENSE "$dest/licenses/code-server-LICENSE"; \
     # The pi npm tarball declares MIT in package.json but ships no license file,
@@ -144,15 +210,22 @@ RUN set -eux; \
     grep -q '"license": *"MIT"' \
       /opt/pi/lib/node_modules/@earendil-works/pi-coding-agent/package.json; \
     chmod 0755 /entrypoint.d/90-paseo /entrypoint.d/91-fish-default \
-      /usr/local/bin/paseo-healthcheck; \
+      /entrypoint.d/92-tinyasr /usr/local/bin/paseo-healthcheck; \
     test -s /etc/fish/conf.d/starship.fish; \
     ls -l /entrypoint.d/
 
 # Loopback by default: reachable from inside the workspace (Coder's coder_app,
 # localhost) without exposing the daemon. Set PASEO_LISTEN=0.0.0.0:6767 when a
 # published container port has to reach it.
+# Paseo's OpenAI-compatible dictation provider otherwise waits 600 seconds
+# between commits. Keep the local adapter interactive; override as needed.
 ENV PASEO_LISTEN=127.0.0.1:6767 \
-    PASEO_WEB_UI_ENABLED=true
+    PASEO_WEB_UI_ENABLED=true \
+    PASEO_DICTATION_AUTO_COMMIT_SECONDS=15 \
+    TINYASR_LISTEN=127.0.0.1:12017 \
+    TINYASR_MODELS_DIR=/opt/tinyasr/models \
+    TINYASR_THREADS=4 \
+    TINYASR_PASEO_STT=true
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 \
     CMD ["/usr/local/bin/paseo-healthcheck"]

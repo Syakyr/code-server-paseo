@@ -8,5 +8,6 @@ README.md
 compose.yml
 scripts/
 scratch/
+tinyasr-server/target/
 docs/
 *.log

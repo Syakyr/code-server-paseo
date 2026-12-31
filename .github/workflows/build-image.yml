@@ -1,12 +1,12 @@
 name: build-image
 
-# Builds the code-server + Paseo workspace image and publishes it to GHCR.
+# Builds the code-server + Paseo + TinyASR workspace image and publishes it to GHCR.
 #
 # Modes, picked from the event:
 #
 #   pull_request   build + smoke test, push nothing
-#   push main      build + push :dev, :dev-<sha>, :paseo-<v>, :cs-<d12>,
-#                  :paseo-<v>-cs-<d12> and :latest
+#   push main      build + push :dev, :dev-<sha>, version tags, the four-part
+#                  pairing tag and :latest
 #   push tag v*    same immutable tags as main, but NOT :latest (a rebuild of an
 #                  older pairing must not move :latest)
 #   dispatch       same as main, with pins overridden by the inputs
@@ -30,6 +30,14 @@ on:
         description: "@earendil-works/pi-coding-agent version (blank = Dockerfile PI_VERSION)"
         required: false
         default: ""
+      tinyasr_version:
+        description: "dkaraush/tinyasr Cargo package version (blank = Dockerfile TINYASR_VERSION)"
+        required: false
+        default: ""
+      tinyasr_commit:
+        description: "dkaraush/tinyasr source commit (blank = Dockerfile TINYASR_COMMIT)"
+        required: false
+        default: ""
       code_server_digest:
         description: "code-server base digest (blank = Dockerfile CODE_SERVER_DIGEST)"
         required: false
@@ -46,6 +54,9 @@ jobs:
       image: ${{ steps.pins.outputs.image }}
       paseo_version: ${{ steps.pins.outputs.paseo_version }}
       pi_version: ${{ steps.pins.outputs.pi_version }}
+      tinyasr_version: ${{ steps.pins.outputs.tinyasr_version }}
+      tinyasr_commit: ${{ steps.pins.outputs.tinyasr_commit }}
+      tinyasr_short: ${{ steps.pins.outputs.tinyasr_short }}
       cs_digest: ${{ steps.pins.outputs.cs_digest }}
       cs_short: ${{ steps.pins.outputs.cs_short }}
       push: ${{ steps.tags.outputs.push }}
@@ -58,23 +69,37 @@ jobs:
         env:
           INPUT_PASEO: ${{ inputs.paseo_version }}
           INPUT_PI: ${{ inputs.pi_version }}
+          INPUT_TINYASR_VERSION: ${{ inputs.tinyasr_version }}
+          INPUT_TINYASR_COMMIT: ${{ inputs.tinyasr_commit }}
           INPUT_DIGEST: ${{ inputs.code_server_digest }}
         run: |
           set -euo pipefail
           arg() { sed -n -E "s|^ARG $1=(.*)$|\1|p" Dockerfile | head -1; }
           paseo="${INPUT_PASEO:-$(arg PASEO_VERSION)}"
           pi="${INPUT_PI:-$(arg PI_VERSION)}"
+          tinyasr_version="${INPUT_TINYASR_VERSION:-$(arg TINYASR_VERSION)}"
+          tinyasr_commit="${INPUT_TINYASR_COMMIT:-$(arg TINYASR_COMMIT)}"
           digest="${INPUT_DIGEST:-$(arg CODE_SERVER_DIGEST)}"
           image_used="$(arg CODE_SERVER_IMAGE)"
           tag="$(arg CODE_SERVER_TAG)"
           [ -n "$paseo" ]  || { echo "PASEO_VERSION missing from Dockerfile" >&2; exit 1; }
           [ -n "$pi" ]     || { echo "PI_VERSION missing from Dockerfile" >&2; exit 1; }
+          [ -n "$tinyasr_version" ] || { echo "TINYASR_VERSION missing from Dockerfile" >&2; exit 1; }
+          [ -n "$tinyasr_commit" ] || { echo "TINYASR_COMMIT missing from Dockerfile" >&2; exit 1; }
           [ -n "$digest" ] || { echo "CODE_SERVER_DIGEST missing from Dockerfile" >&2; exit 1; }
+          case "$tinyasr_commit" in
+            *[!0-9a-f]*) echo "TINYASR_COMMIT must be a full 40-character commit" >&2; exit 1;;
+          esac
+          [ "${#tinyasr_commit}" -eq 40 ] || { echo "TINYASR_COMMIT must be 40 characters" >&2; exit 1; }
+          tinyasr_short="${tinyasr_commit:0:12}"
           case "$digest" in sha256:*) ;; *) echo "CODE_SERVER_DIGEST must be sha256:..." >&2; exit 1;; esac
           short="${digest#sha256:}"; short="${short:0:12}"
           {
             echo "paseo_version=$paseo"
             echo "pi_version=$pi"
+            echo "tinyasr_version=$tinyasr_version"
+            echo "tinyasr_commit=$tinyasr_commit"
+            echo "tinyasr_short=$tinyasr_short"
             echo "cs_digest=$digest"
             echo "cs_short=$short"
             echo "cs_ref=${image_used}@${digest}"
@@ -83,7 +108,7 @@ jobs:
             # must be lowercase and GitHub expressions have no toLower().
             echo "image=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
           } >> "$GITHUB_OUTPUT"
-          echo "Building Paseo ${paseo} + pi ${pi} on ${image_used}:${tag} @ ${short}"
+          echo "Building Paseo ${paseo} + pi ${pi} + TinyASR ${tinyasr_version}@${tinyasr_short} on ${image_used}:${tag} @ ${short}"
 
       - name: Compute image tags
         id: tags
@@ -101,17 +126,18 @@ jobs:
           short="${SHORT_SHA:0:7}"
           paseo="paseo-${{ steps.pins.outputs.paseo_version }}"
           pi_tag="pi-${{ steps.pins.outputs.pi_version }}"
+          tinyasr="tinyasr-${{ steps.pins.outputs.tinyasr_short }}"
           csbase="cs-${{ steps.pins.outputs.cs_short }}"
           # The pairing must be byte-identical to the release tag and to what
           # watch.yml probes for, or the watcher never finds its own image and
           # rebuilds the same pairing forever.
-          pairing="${paseo}-pi${{ steps.pins.outputs.pi_version }}-${csbase}"
+          pairing="${paseo}-pi${{ steps.pins.outputs.pi_version }}-${csbase}-${tinyasr}"
           out=()
           push=no
           case "$REF_TYPE" in
             tag)
               push=yes
-              out+=("$paseo" "$pi_tag" "$csbase" "$pairing")
+              out+=("$paseo" "$pi_tag" "$csbase" "$tinyasr" "$pairing")
               ;;
             branch)
               if [ "$EVENT" = "pull_request" ]; then
@@ -123,13 +149,13 @@ jobs:
                 if [ "$REF" = "refs/heads/${default_branch}" ]; then
                   out+=("latest")
                 fi
-                out+=("dev" "dev-${short}" "$paseo" "$pi_tag" "$csbase" "$pairing")
+                out+=("dev" "dev-${short}" "$paseo" "$pi_tag" "$csbase" "$tinyasr" "$pairing")
               fi
               ;;
             *)
               # workflow_dispatch and anything else: immutable pairing tags only.
               push=yes
-              out+=("$paseo" "$pi_tag" "$csbase" "$pairing")
+              out+=("$paseo" "$pi_tag" "$csbase" "$tinyasr" "$pairing")
               ;;
           esac
           # Repeated `key=` lines in $GITHUB_OUTPUT overwrite each other, so the
@@ -162,6 +188,8 @@ jobs:
             CODE_SERVER_REF=codercom/code-server@${{ needs.resolve.outputs.cs_digest }}
             PASEO_VERSION=${{ needs.resolve.outputs.paseo_version }}
             PI_VERSION=${{ needs.resolve.outputs.pi_version }}
+            TINYASR_VERSION=${{ needs.resolve.outputs.tinyasr_version }}
+            TINYASR_COMMIT=${{ needs.resolve.outputs.tinyasr_commit }}
           cache-from: type=gha,scope=smoke
           cache-to: type=gha,scope=smoke,mode=max
 
@@ -169,7 +197,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x scripts/smoke_test.sh
-          scripts/smoke_test.sh csp-smoke:local "${{ needs.resolve.outputs.paseo_version }}" "${{ needs.resolve.outputs.pi_version }}"
+          scripts/smoke_test.sh csp-smoke:local "${{ needs.resolve.outputs.paseo_version }}" "${{ needs.resolve.outputs.pi_version }}" "${{ needs.resolve.outputs.tinyasr_version }}" "${{ needs.resolve.outputs.tinyasr_commit }}"
 
       # The release notes want the code-server version, not just the base
       # digest, and the only honest source is the image itself.
@@ -210,6 +238,8 @@ jobs:
             echo "org.opencontainers.image.version=paseo-${{ needs.resolve.outputs.paseo_version }}"
             echo "io.github.syakyr.code-server-paseo.paseo-version=${{ needs.resolve.outputs.paseo_version }}"
             echo "io.github.syakyr.code-server-paseo.pi-version=${{ needs.resolve.outputs.pi_version }}"
+            echo "io.github.syakyr.code-server-paseo.tinyasr-version=${{ needs.resolve.outputs.tinyasr_version }}"
+            echo "io.github.syakyr.code-server-paseo.tinyasr-commit=${{ needs.resolve.outputs.tinyasr_commit }}"
             echo "io.github.syakyr.code-server-paseo.code-server-digest=${{ needs.resolve.outputs.cs_digest }}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
@@ -224,6 +254,8 @@ jobs:
             CODE_SERVER_REF=codercom/code-server@${{ needs.resolve.outputs.cs_digest }}
             PASEO_VERSION=${{ needs.resolve.outputs.paseo_version }}
             PI_VERSION=${{ needs.resolve.outputs.pi_version }}
+            TINYASR_VERSION=${{ needs.resolve.outputs.tinyasr_version }}
+            TINYASR_COMMIT=${{ needs.resolve.outputs.tinyasr_commit }}
           tags: ${{ needs.resolve.outputs.tags }}
           labels: ${{ steps.labels.outputs.labels }}
           cache-from: type=gha,scope=release
@@ -235,10 +267,13 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: paseo-${{ needs.resolve.outputs.paseo_version }}-pi${{ needs.resolve.outputs.pi_version }}-cs-${{ needs.resolve.outputs.cs_short }}
+          TAG: paseo-${{ needs.resolve.outputs.paseo_version }}-pi${{ needs.resolve.outputs.pi_version }}-cs-${{ needs.resolve.outputs.cs_short }}-tinyasr-${{ needs.resolve.outputs.tinyasr_short }}
           IMAGE: ${{ needs.resolve.outputs.image }}
           PASEO: ${{ needs.resolve.outputs.paseo_version }}
           PI: ${{ needs.resolve.outputs.pi_version }}
+          TINYASR: ${{ needs.resolve.outputs.tinyasr_version }}
+          TINYASR_COMMIT: ${{ needs.resolve.outputs.tinyasr_commit }}
+          TINYASR_SHORT: ${{ needs.resolve.outputs.tinyasr_short }}
           CS_DIGEST: ${{ needs.resolve.outputs.cs_digest }}
           CS_SHORT: ${{ needs.resolve.outputs.cs_short }}
           CS_VERSION: ${{ needs.smoke.outputs.code_server_version }}
@@ -260,6 +295,7 @@ jobs:
           # only a tag that actually looks like a pairing counts.
           case "$PREV" in paseo-*-pi*-cs-*) : ;; *) PREV="" ;; esac
           scripts/make_release_notes.sh --tag "$TAG" --paseo "$PASEO" --pi "$PI" \
+            --tinyasr "$TINYASR" --tinyasr-commit "$TINYASR_COMMIT" --tinyasr-short "$TINYASR_SHORT" \
             --cs-digest "$CS_DIGEST" --cs-short "$CS_SHORT" --cs-version "$CS_VERSION" \
             --image "${IMAGE}:${TAG}" --digest "$DIGEST" --prev-tag "$PREV" \
             --repo "${{ github.repository }}" --run-url "$RUN_URL" > "$RUNNER_TEMP/release-notes.md"
