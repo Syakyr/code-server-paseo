@@ -33,11 +33,10 @@ command -v paseo >/dev/null 2>&1 || warn "paseo is not on PATH"
 home="${PASEO_HOME:-${HOME}/.paseo}"
 mkdir -p "${home}" 2>/dev/null || warn "cannot create PASEO_HOME ${home}"
 
-# Seed a fresh Paseo home with the local STT endpoint. An existing config.json
-# is user state: leave it alone. Set TINYASR_PASEO_STT=false to opt out, or set
-# TINYASR_PASEO_BASE_URL to use an external adapter.
+# Set TinyASR as the default STT for dictation and voice mode. The hook
+# merges into an existing config and preserves unrelated settings. Set
+# TINYASR_PASEO_STT=false to leave the STT configuration unchanged.
 seed_tinyasr_config() {
-    [ ! -e "${home}/config.json" ] || return 0
     case "${TINYASR_PASEO_STT:-true}" in
         0|false|no) return 0 ;;
     esac
@@ -62,23 +61,39 @@ seed_tinyasr_config() {
     [ -n "${base_url}" ] || return 0
     if ! CSP_TINYASR_BASE_URL="${base_url}" CSP_TINYASR_CONFIG="${home}/config.json" node -e '
 const fs = require("node:fs");
+const path = process.env.CSP_TINYASR_CONFIG;
 const stt = {
   provider: "openai",
   baseUrl: process.env.CSP_TINYASR_BASE_URL,
   model: "tinyasr",
   language: "en",
 };
-const config = {
-  version: 1,
-  features: {
-    dictation: { stt },
-    voiceMode: { stt },
-  },
-};
-fs.writeFileSync(process.env.CSP_TINYASR_CONFIG, JSON.stringify(config, null, 2) + "\n");
+let config = { version: 1 };
+if (fs.existsSync(path)) {
+  config = JSON.parse(fs.readFileSync(path, "utf8"));
+}
+if (!config || typeof config !== "object" || Array.isArray(config)) {
+  throw new Error("Paseo config must be a JSON object");
+}
+if (config.version === undefined) config.version = 1;
+if (config.features === undefined) config.features = {};
+if (!config.features || typeof config.features !== "object" || Array.isArray(config.features)) {
+  throw new Error("Paseo features must be a JSON object");
+}
+for (const feature of ["dictation", "voiceMode"]) {
+  const current = config.features[feature];
+  if (current === undefined) {
+    config.features[feature] = {};
+  } else if (!current || typeof current !== "object" || Array.isArray(current)) {
+    throw new Error(`Paseo ${feature} config must be a JSON object`);
+  }
+  config.features[feature].stt = { ...stt };
+}
+fs.writeFileSync(path, JSON.stringify(config, null, 2) + "\n");
 '; then
-        echo "[90-paseo] WARNING: could not seed TinyASR STT config; Paseo keeps its defaults" >&2
+        echo "[90-paseo] WARNING: could not apply TinyASR STT default; Paseo keeps its existing config" >&2
     fi
+    return 0
 }
 seed_tinyasr_config
 

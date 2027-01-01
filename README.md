@@ -49,7 +49,7 @@ The image builds `paseo-tinyasr` directly against [`dkaraush/tinyasr`](https://g
 
 The default listener is `127.0.0.1:12017`. The image includes the upstream `en-ru-uk` recognizer, Silero VAD, TinyLID, and tinypar assets, so startup does not download models. The adapter accepts PCM16 WAV uploads at `POST /v1/audio/transcriptions` and returns JSON, text, or verbose JSON. Paseo 0.23.2 sends PCM16 mono WAV to this path.
 
-A fresh `$PASEO_HOME` is seeded automatically with these settings. An existing `config.json` is preserved; for an existing home, merge the same settings without replacing unrelated settings:
+The image sets TinyASR as the default STT for dictation and voice mode. On startup it merges these settings into `$PASEO_HOME/config.json`, including an existing config, while preserving unrelated settings and feature flags. Set `TINYASR_PASEO_STT=false` before restarting the container to keep your existing STT configuration instead:
 
 ```json
 {
@@ -75,7 +75,7 @@ A fresh `$PASEO_HOME` is seeded automatically with these settings. An existing `
 }
 ```
 
-The `baseUrl` is used by the Paseo daemon in this container, so `127.0.0.1` is correct. The first-run seed derives it from `TINYASR_LISTEN`, using loopback when the listener is `0.0.0.0`. Set `TINYASR_PASEO_BASE_URL` to override it, or `TINYASR_PASEO_STT=false` to skip first-run seeding. A phone, desktop client, or separate Paseo container needs a reachable TinyASR address instead.
+The default replaces only the `stt` blocks for dictation and voice mode. The `baseUrl` is used by the Paseo daemon in this container, so `127.0.0.1` is correct. It derives the URL from `TINYASR_LISTEN`, using loopback when the listener is `0.0.0.0`. Set `TINYASR_PASEO_BASE_URL` to override it. A phone, desktop client, or separate Paseo container needs a reachable TinyASR address instead.
 
 Set `features.voiceMode.enabled` separately if you want hands-free voice mode. The model supports `en`, `ru`, and `uk`; `language: "auto"` uses TinyLID.
 
@@ -183,9 +183,9 @@ The pairing tag names the four upstream facts. A Dockerfile change that moves no
 | `PASEO_DICTATION_AUTO_COMMIT_SECONDS` | `15` | dictation commit interval; override to tune latency and context |
 | `HEALTHCHECK_URL` | derived | override for the Paseo health probe |
 | `TINYASR_HEALTHCHECK_URL` | derived from `TINYASR_LISTEN` | override for the TinyASR health probe |
-| `TINYASR_ENABLED` | `true` | set `false` to disable the TinyASR startup hook and first-run Paseo seeding |
-| `TINYASR_PASEO_STT` | `true` | seed a fresh Paseo home with the TinyASR STT settings; existing config is preserved |
-| `TINYASR_PASEO_BASE_URL` | derived from `TINYASR_LISTEN` | override the STT URL used by first-run seeding |
+| `TINYASR_ENABLED` | `true` | set `false` to disable the TinyASR startup hook and automatic Paseo STT default |
+| `TINYASR_PASEO_STT` | `true` | set TinyASR as the default STT for dictation and voice mode; set `false` to preserve existing STT settings |
+| `TINYASR_PASEO_BASE_URL` | derived from `TINYASR_LISTEN` | override the STT URL used by the automatic Paseo default |
 | `TINYASR_LISTEN` | `127.0.0.1:12017` | use `0.0.0.0:12017` only for an intentional published listener |
 | `TINYASR_MODELS_DIR` | `/opt/tinyasr/models` | must contain the four baked model assets |
 | `TINYASR_THREADS` | `4` | TinyASR recognition threads |
@@ -203,7 +203,7 @@ The hooks obey three rules:
 - The base entrypoint runs hooks under `set -eu`; a failing hook aborts startup. A daemon failure leaves the IDE running, so failures are warnings and the hook exits 0.
 - Use `paseo daemon run`, not `paseo daemon start`. `start` is a managed launch and `daemonLaunchEnvironment()` deletes every `DAEMON_SETTING_ENV_KEYS` entry from the child environment, including `PASEO_LISTEN`, `PASEO_PASSWORD`, and `PASEO_WEB_UI_ENABLED`. `run` is deployment mode and keeps the environment.
 
-`scripts/smoke_test.sh` asserts all three, plus that the health probe actually fails against a dead endpoint. The TinyASR hook follows the same non-blocking and failure-isolation rules; set `TINYASR_ENABLED=false` to disable it.
+`scripts/smoke_test.sh` asserts all three, plus that the health probe actually fails against a dead endpoint. The TinyASR hook follows the same non-blocking and failure-isolation rules; set `TINYASR_ENABLED=false` to disable it. The Paseo STT default is applied by `90-paseo`; set `TINYASR_PASEO_STT=false` to leave your STT configuration unchanged.
 
 A home volume mounted from an earlier container can also arrive holding a
 `paseo.pid`. Paseo decides whether that lock is live from the boot id and then the
@@ -225,7 +225,7 @@ ARG CODE_SERVER_DIGEST=sha256:e729c7580ddf6dd1df9e91f9d7a365b206d87367410e441010
 ARG PASEO_VERSION=0.23.2
 ARG PI_VERSION=1.12.0
 ARG TINYASR_VERSION=0.1.0
-ARG TINYASR_COMMIT=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+ARG TINYASR_COMMIT=388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454
 ```
 
 [watch.yml](.github/workflows/watch.yml) runs every 6 hours, resolves the newest `@getpaseo/cli` and `@earendil-works/pi-coding-agent` releases, the current digest of `codercom/code-server:resolute`, and the current `dkaraush/tinyasr` main commit plus its Cargo package version. It commits any pin bump, probes GHCR for the pairing tag, and dispatches a build when the image is missing. Every upstream is part of the pairing tag, so a bump in any one of them rebuilds rather than looking already built.
@@ -250,7 +250,7 @@ docker build -t csp:local .
 scripts/smoke_test.sh csp:local
 ```
 
-The smoke test boots the container and checks that Paseo, code-server, and TinyASR answer over HTTP, including a WAV fixture transcription and first-run Paseo STT configuration. It also checks the health probe, a non-default `PASEO_LISTEN`, a failing Paseo hook, a stale pid lock, and the fish/starship setup.
+The smoke test boots the container and checks that Paseo, code-server, and TinyASR answer over HTTP, including a WAV fixture transcription and automatic Paseo STT configuration for fresh and existing homes. It also checks the opt-out, the health probe, a non-default `PASEO_LISTEN`, a failing Paseo hook, a stale pid lock, and the fish/starship setup.
 
 ## License
 
