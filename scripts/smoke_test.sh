@@ -10,7 +10,7 @@
 #   3. the entrypoint hook is in place and executable
 #   4. license texts ship inside the image
 #   5. the container boots and Paseo, code-server, and TinyASR answer over HTTP
-#   5a. a fresh Paseo home is seeded with the TinyASR STT configuration
+#   5a. fresh and existing Paseo homes receive the TinyASR STT default
 #   5b. TinyASR transcribes a WAV fixture through its OpenAI-compatible endpoint
 #   6. the built-in healthcheck passes against the live daemon
 #   7. the healthcheck FAILS against a dead endpoint (a probe that always
@@ -143,6 +143,9 @@ for (const feature of ["dictation", "voiceMode"]) {
 }
 ' || fail "fresh Paseo home was not configured for TinyASR"
 pass "fresh Paseo home is configured for TinyASR"
+bash "$SCRIPT_DIR/test_tinyasr_default.sh" "$IMAGE" ||
+    fail "existing Paseo home default or opt-out failed"
+pass "existing Paseo homes receive the TinyASR STT default"
 wait_tinyasr "$CID" 90 ||
     fail "TinyASR /health did not answer (container ${CID})"
 pass "TinyASR server starts from the image entrypoint"

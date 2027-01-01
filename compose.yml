@@ -35,8 +35,9 @@ services:
       # to ports. The adapter has no authentication layer; keep it private.
       TINYASR_LISTEN: "127.0.0.1:12017"
       TINYASR_THREADS: "4"
-      # Seed a fresh Paseo home with this STT endpoint; existing config.json
-      # files are preserved. Set TINYASR_PASEO_BASE_URL for an external adapter.
+      # Set TinyASR as the default STT for dictation and voice mode in a fresh
+      # or existing Paseo home. Set TINYASR_PASEO_STT=false to preserve existing
+      # STT settings. Set TINYASR_PASEO_BASE_URL for an external adapter.
       TINYASR_PASEO_STT: "true"
       # DNS names used to reach the daemon; IPs and localhost are allowed.
       # PASEO_HOSTNAMES: "workspace.lan"
