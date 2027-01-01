@@ -21,7 +21,7 @@
 
 # Pinned by .github/workflows/watch.yml to the newest @getpaseo/cli release.
 # Global so both stages see one source of truth.
-ARG PASEO_VERSION=0.23.2
+ARG PASEO_VERSION=0.23.3
 
 # pi is baked in so a fresh device gets a working agent without a Linuxbrew
 # tree, and so the version is pinned and watched rather than whatever brew
@@ -32,7 +32,7 @@ ARG PI_VERSION=1.12.0
 # adapter around it and pins the exact source commit because upstream has no
 # releases or tags. TINYASR_VERSION is checked against upstream Cargo.toml.
 ARG TINYASR_VERSION=0.1.0
-ARG TINYASR_COMMIT=388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454
+ARG TINYASR_COMMIT=82df8aaa266baacd80f54f80459028dd24e55b31
 # Multi-architecture index digest for the Rust build stage.
 ARG TINYASR_RUST_IMAGE=rust:1.91-slim-bookworm@sha256:8514999d4786ef12efe89239e86b3d0a021b94b9d35108c8efe6c79ca7dc1a65
 
