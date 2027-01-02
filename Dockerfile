@@ -32,7 +32,7 @@ ARG PI_VERSION=1.12.0
 # adapter around it and pins the exact source commit because upstream has no
 # releases or tags. TINYASR_VERSION is checked against upstream Cargo.toml.
 ARG TINYASR_VERSION=0.1.0
-ARG TINYASR_COMMIT=82df8aaa266baacd80f54f80459028dd24e55b31
+ARG TINYASR_COMMIT=e708d1154b5da759ca9badf4d0a34d5949860fa0
 # Multi-architecture index digest for the Rust build stage.
 ARG TINYASR_RUST_IMAGE=rust:1.91-slim-bookworm@sha256:8514999d4786ef12efe89239e86b3d0a021b94b9d35108c8efe6c79ca7dc1a65
 
