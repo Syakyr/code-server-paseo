@@ -24,7 +24,7 @@ case "${port}" in
 esac
 
 models="${TINYASR_MODELS_DIR:-/opt/tinyasr/models}"
-for asset in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do
+for asset in en-ru-uk.tzf zh.tzf id-ms.tzf ja.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do
     [ -s "${models}/${asset}" ] || warn "missing model asset ${models}/${asset}"
 done
 

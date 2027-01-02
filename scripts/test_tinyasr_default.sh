@@ -58,7 +58,7 @@ for (const feature of ["dictation", "voiceMode"]) {
   }
   const stt = config.features[feature].stt;
   if (stt.provider !== "openai" || stt.baseUrl !== "http://127.0.0.1:12024/v1" ||
-      stt.model !== "tinyasr" || stt.language !== "en") {
+      stt.model !== "tinyasr" || stt.language !== "auto") {
     throw new Error(`missing TinyASR ${feature} default`);
   }
 }

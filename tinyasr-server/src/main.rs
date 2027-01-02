@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::env;
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tiny_http::{Header, Response, Server, StatusCode};
 
 const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
@@ -49,6 +49,83 @@ struct TranscriptionResult {
     duration: f32,
 }
 
+const MODEL_FILES: [&str; 4] = ["en-ru-uk.tzf", "zh.tzf", "id-ms.tzf", "ja.tzf"];
+
+struct ModelPack {
+    models: tinyasr::Models,
+    languages: Vec<String>,
+}
+
+struct ModelCatalog {
+    packs: Vec<ModelPack>,
+    languages: Vec<String>,
+}
+
+impl ModelCatalog {
+    fn load(
+        models_dir: &Path,
+        vad_path: &Path,
+        para_path: &Path,
+        threads: usize,
+    ) -> Result<Self, String> {
+        let mut packs = Vec::new();
+        let mut languages = Vec::new();
+        for file_name in MODEL_FILES {
+            let mut models = tinyasr::Models::load_file(models_dir.join(file_name), vad_path)
+                .map_err(|error| format!("cannot load TinyASR model {file_name}: {error}"))?;
+            models.set_threads(threads);
+            if para_path.exists() {
+                models.set_para_file(Some(para_path)).map_err(|error| {
+                    format!("cannot load tinypar model for {file_name}: {error}")
+                })?;
+            }
+            let pack_languages: Vec<String> =
+                models.langs().into_iter().map(str::to_owned).collect();
+            languages.extend(pack_languages.iter().cloned());
+            packs.push(ModelPack {
+                models,
+                languages: pack_languages,
+            });
+        }
+        Ok(Self { packs, languages })
+    }
+
+    fn find<'a>(&'a self, language: &str) -> Option<(&'a ModelPack, &'a str)> {
+        let matched = find_language(&self.languages, language)?;
+        self.packs.iter().find_map(|pack| {
+            pack.languages
+                .iter()
+                .find(|available| available.as_str() == matched)
+                .map(|available| (pack, available.as_str()))
+        })
+    }
+
+    fn recognize(
+        &self,
+        lid: &tinyasr::lid::Model,
+        requested_language: Option<&str>,
+        samples: &[f32],
+    ) -> Result<TranscriptionResult, String> {
+        let (pack, language) = match requested_language {
+            Some(value) if !value.eq_ignore_ascii_case("auto") => {
+                self.find(value).ok_or_else(|| {
+                    format!(
+                        "unsupported language '{value}'. Available languages: {}",
+                        self.languages.join(", ")
+                    )
+                })?
+            }
+            _ => {
+                let detected = detect_language(lid, samples, &self.languages);
+                self.find(&detected)
+                    .or_else(|| self.find(DEFAULT_LANGUAGE))
+                    .ok_or_else(|| "no TinyASR recognizer is available".to_string())?
+            }
+        };
+        transcribe(&pack.models, language, samples)
+    }
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("paseo-tinyasr: {error}");
@@ -64,15 +141,8 @@ fn run() -> Result<(), String> {
     let vad_path = config.models.join("silero_vad.onnx");
     let vad_bytes = fs::read(&vad_path)
         .map_err(|error| format!("cannot read {}: {error}", vad_path.display()))?;
-    let mut models = tinyasr::Models::load_file(config.models.join("en-ru-uk.tzf"), &vad_path)
-        .map_err(|error| format!("cannot load TinyASR model: {error}"))?;
-    models.set_threads(config.threads);
     let para_path = config.models.join("tinypar.tpar");
-    if para_path.exists() {
-        models
-            .set_para_file(Some(&para_path))
-            .map_err(|error| format!("cannot load tinypar model: {error}"))?;
-    }
+    let catalog = ModelCatalog::load(&config.models, &vad_path, &para_path, config.threads)?;
     let lid_bytes = fs::read(config.models.join("tinylid.bin"))
         .map_err(|error| format!("cannot read TinyLID model: {error}"))?;
     let mut lid = tinyasr::lid::Model::from_bytes(&lid_bytes)
@@ -80,7 +150,6 @@ fn run() -> Result<(), String> {
     lid.set_vad(&vad_bytes)
         .map_err(|error| format!("cannot initialize TinyLID VAD: {error}"))?;
     lid.set_threads(config.threads);
-    let languages: Vec<String> = models.langs().into_iter().map(str::to_owned).collect();
 
     let server =
         Server::http(&address).map_err(|error| format!("cannot listen on {address}: {error}"))?;
@@ -111,15 +180,7 @@ fn run() -> Result<(), String> {
             Ok(_) if body.len() as u64 > MAX_BODY_BYTES => {
                 error_response(413, "audio upload is too large")
             }
-            Ok(_) => handle_request(
-                &method,
-                &url,
-                &content_type,
-                &body,
-                &models,
-                &lid,
-                &languages,
-            ),
+            Ok(_) => handle_request(&method, &url, &content_type, &body, &catalog, &lid),
         };
         if let Err(error) = request.respond(response) {
             eprintln!("paseo-tinyasr: could not respond to request: {error}");
@@ -213,9 +274,8 @@ fn handle_request(
     url: &str,
     content_type: &str,
     body: &[u8],
-    models: &tinyasr::Models,
+    catalog: &ModelCatalog,
     lid: &tinyasr::lid::Model,
-    languages: &[String],
 ) -> HttpResponse {
     if method == "GET" && url == "/health" {
         return json_response(200, json!({"status": "ok"}));
@@ -237,7 +297,8 @@ fn handle_request(
         );
     }
     if method == "GET" && url == "/v1/languages" {
-        let data: Vec<Value> = languages
+        let data: Vec<Value> = catalog
+            .languages
             .iter()
             .map(|language| json!({"code": language}))
             .collect();
@@ -277,14 +338,7 @@ fn handle_request(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let language = match requested_language {
-        None => detect_language(lid, &samples, languages),
-        Some(value) if value.eq_ignore_ascii_case("auto") => {
-            detect_language(lid, &samples, languages)
-        }
-        Some(value) => value.replace('_', "-").to_lowercase(),
-    };
-    let result = match transcribe(models, &language, &samples) {
+    let result = match catalog.recognize(lid, requested_language, &samples) {
         Ok(result) => result,
         Err(error) => return error_response(400, &error),
     };
@@ -309,6 +363,24 @@ fn handle_request(
         ),
         _ => error_response(400, &format!("unsupported response_format '{format}'")),
     }
+}
+
+fn normalize_language(value: &str) -> String {
+    value.trim().replace('_', "-").to_ascii_lowercase()
+}
+
+fn language_matches(available: &str, requested: &str) -> bool {
+    let available = normalize_language(available);
+    let requested = normalize_language(requested);
+    available == requested
+        || (!requested.contains('-') && available.split('-').next() == Some(requested.as_str()))
+}
+
+fn find_language<'a>(languages: &'a [String], requested: &str) -> Option<&'a str> {
+    languages
+        .iter()
+        .find(|available| language_matches(available, requested))
+        .map(String::as_str)
 }
 
 fn detect_language(lid: &tinyasr::lid::Model, samples: &[f32], languages: &[String]) -> String {
@@ -440,7 +512,7 @@ fn response(status: u16, content_type: &str, body: String) -> HttpResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_subslice, parse_multipart};
+    use super::{find_language, find_subslice, parse_multipart};
 
     #[test]
     fn finds_binary_boundaries() {
@@ -449,6 +521,28 @@ mod tests {
             Some(3)
         );
         assert_eq!(find_subslice(b"abc", b"", 0), None);
+    }
+
+    #[test]
+    fn finds_languages_across_model_packs() {
+        let languages = [
+            "en".to_string(),
+            "ru".to_string(),
+            "uk".to_string(),
+            "zh-Hans".to_string(),
+            "zh-Hant".to_string(),
+            "id".to_string(),
+            "ms".to_string(),
+            "ja".to_string(),
+            "ja-Hira".to_string(),
+            "ja-Kana".to_string(),
+        ];
+        assert_eq!(find_language(&languages, "en"), Some("en"));
+        assert_eq!(find_language(&languages, "zh"), Some("zh-Hans"));
+        assert_eq!(find_language(&languages, "ZH_hant"), Some("zh-Hant"));
+        assert_eq!(find_language(&languages, "ms"), Some("ms"));
+        assert_eq!(find_language(&languages, "ja"), Some("ja"));
+        assert_eq!(find_language(&languages, "fr"), None);
     }
 
     #[test]
