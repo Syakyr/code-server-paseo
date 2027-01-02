@@ -47,7 +47,7 @@ code-server on `:10101`, Paseo on `:10102`, and TinyASR on `127.0.0.1:12017/v1` 
 
 The image builds `paseo-tinyasr` directly against [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr). Upstream declares Cargo package `0.1.0` but has no releases or tags, so `TINYASR_COMMIT` is the effective version pin. `watch.yml` tracks both values and includes them in the image pairing.
 
-The default listener is `127.0.0.1:12017`. The image includes the upstream `en-ru-uk` recognizer, Silero VAD, TinyLID, and tinypar assets, so startup does not download models. The adapter accepts PCM16 WAV uploads at `POST /v1/audio/transcriptions` and returns JSON, text, or verbose JSON. Paseo 0.23.2 sends PCM16 mono WAV to this path.
+The default listener is `127.0.0.1:12017`. The image includes four upstream recognizer packs: `en-ru-uk` for English, Russian, and Ukrainian; `zh` for Mandarin Chinese; `id-ms` for Indonesian and Malay; and `ja` for Japanese. It also includes Silero VAD, TinyLID, and tinypar assets, so startup does not download models. The adapter accepts PCM16 WAV uploads at `POST /v1/audio/transcriptions` and returns JSON, text, or verbose JSON. Paseo sends PCM16 mono WAV to this path.
 
 The image sets TinyASR as the default STT for dictation and voice mode. On startup it merges these settings into `$PASEO_HOME/config.json`, including an existing config, while preserving unrelated settings and feature flags. Set `TINYASR_PASEO_STT=false` before restarting the container to keep your existing STT configuration instead:
 
@@ -60,7 +60,7 @@ The image sets TinyASR as the default STT for dictation and voice mode. On start
         "provider": "openai",
         "baseUrl": "http://127.0.0.1:12017/v1",
         "model": "tinyasr",
-        "language": "en"
+        "language": "auto"
       }
     },
     "voiceMode": {
@@ -68,7 +68,7 @@ The image sets TinyASR as the default STT for dictation and voice mode. On start
         "provider": "openai",
         "baseUrl": "http://127.0.0.1:12017/v1",
         "model": "tinyasr",
-        "language": "en"
+        "language": "auto"
       }
     }
   }
@@ -77,16 +77,17 @@ The image sets TinyASR as the default STT for dictation and voice mode. On start
 
 The default replaces only the `stt` blocks for dictation and voice mode. The `baseUrl` is used by the Paseo daemon in this container, so `127.0.0.1` is correct. It derives the URL from `TINYASR_LISTEN`, using loopback when the listener is `0.0.0.0`. Set `TINYASR_PASEO_BASE_URL` to override it. A phone, desktop client, or separate Paseo container needs a reachable TinyASR address instead.
 
-Set `features.voiceMode.enabled` separately if you want hands-free voice mode. The model supports `en`, `ru`, and `uk`; `language: "auto"` uses TinyLID.
+Set `features.voiceMode.enabled` separately if you want hands-free voice mode. The bundled models support `en`, `ru`, `uk`, `zh-Hans`, `zh-Hant`, `id`, `ms`, `ja`, `ja-Hira`, and `ja-Kana`. With `language: "auto"`, TinyLID detects the language across those packs and the adapter selects the matching recognizer.
 
 For a direct API check:
 
 ```bash
 curl -fsS http://127.0.0.1:12017/health
-curl -fsS -F file=@speech.wav -F model=tinyasr -F language=en http://127.0.0.1:12017/v1/audio/transcriptions
+curl -fsS http://127.0.0.1:12017/v1/languages
+curl -fsS -F file=@speech.wav -F model=tinyasr -F language=auto http://127.0.0.1:12017/v1/audio/transcriptions
 ```
 
-The image sets `PASEO_DICTATION_AUTO_COMMIT_SECONDS=15` because Paseo 0.23.2's OpenAI-compatible dictation provider otherwise prefers a 600-second interval. Override it to tune latency and context; shorter segments can reduce recognition accuracy.
+The image sets `PASEO_DICTATION_AUTO_COMMIT_SECONDS=15` because Paseo's OpenAI-compatible dictation provider otherwise prefers a 600-second interval. Override it to tune latency and context; shorter segments can reduce recognition accuracy.
 
 The adapter has no authentication layer. Keep the default loopback listener. If you publish it, set `TINYASR_LISTEN=0.0.0.0:12017`, map only `127.0.0.1` on the host, and keep it on a trusted loopback-only mapping.
 
@@ -187,7 +188,7 @@ The pairing tag names the four upstream facts. A Dockerfile change that moves no
 | `TINYASR_PASEO_STT` | `true` | set TinyASR as the default STT for dictation and voice mode; set `false` to preserve existing STT settings |
 | `TINYASR_PASEO_BASE_URL` | derived from `TINYASR_LISTEN` | override the STT URL used by the automatic Paseo default |
 | `TINYASR_LISTEN` | `127.0.0.1:12017` | use `0.0.0.0:12017` only for an intentional published listener |
-| `TINYASR_MODELS_DIR` | `/opt/tinyasr/models` | must contain the four baked model assets |
+| `TINYASR_MODELS_DIR` | `/opt/tinyasr/models` | must contain the bundled recognizer packs and shared assets |
 | `TINYASR_THREADS` | `4` | TinyASR recognition threads |
 
 Any `PASEO_*` daemon setting the official image honours works here too, for the same

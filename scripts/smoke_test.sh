@@ -137,7 +137,7 @@ const config = JSON.parse(fs.readFileSync(`${home}/config.json`, "utf8"));
 for (const feature of ["dictation", "voiceMode"]) {
   const stt = config.features?.[feature]?.stt;
   if (stt?.provider !== "openai" || stt?.baseUrl !== "http://127.0.0.1:12017/v1" ||
-      stt?.model !== "tinyasr" || stt?.language !== "en") {
+      stt?.model !== "tinyasr" || stt?.language !== "auto") {
     throw new Error(`missing TinyASR ${feature} STT configuration`);
   }
 }
@@ -149,18 +149,28 @@ pass "existing Paseo homes receive the TinyASR STT default"
 wait_tinyasr "$CID" 90 ||
     fail "TinyASR /health did not answer (container ${CID})"
 pass "TinyASR server starts from the image entrypoint"
+languages="$("$DOCKER" exec "$CID" curl -fsS \
+    http://127.0.0.1:12017/v1/languages)" ||
+    fail "TinyASR language catalog request failed"
+printf '%s' "$languages" | python3 -c '
+import json, sys
+codes = {item["code"] for item in json.load(sys.stdin)["data"]}
+required = {"en", "zh-Hans", "zh-Hant", "ms", "ja"}
+assert required <= codes, (required - codes, codes)
+' || fail "TinyASR language catalog is missing required languages: ${languages}"
+pass "TinyASR exposes English, Mandarin, Malay, and Japanese"
 "$DOCKER" cp "$FIXTURE" "$CID:/tmp/csp-smoke.wav" ||
     fail "could not copy the speech fixture into the container"
 transcript="$("$DOCKER" exec "$CID" curl -fsS --max-time 300 \
     -F "file=@/tmp/csp-smoke.wav;type=audio/wav" \
     -F model=tinyasr \
-    -F language=en \
+    -F language=auto \
     -F response_format=json \
     http://127.0.0.1:12017/v1/audio/transcriptions)" ||
     fail "TinyASR transcription request failed"
 printf '%s' "$transcript" | python3 -c 'import json,sys; data=json.load(sys.stdin); assert isinstance(data.get("text"), str) and data["text"].strip(); assert data.get("language") == "en"' ||
     fail "TinyASR returned an invalid transcription response: ${transcript}"
-pass "TinyASR transcribes a WAV fixture through the OpenAI-compatible endpoint"
+pass "TinyASR auto-detects a WAV fixture through the OpenAI-compatible endpoint"
 wait_http http://127.0.0.1:18080/ 60 ||
     fail "code-server never answered (last: ${CODE})"
 pass "code-server serves its login/start page"

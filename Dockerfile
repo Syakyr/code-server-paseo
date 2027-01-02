@@ -95,8 +95,8 @@ RUN set -eux; \
     git -C /src/scratch/tinyasr sparse-checkout init --no-cone; \
     git -C /src/scratch/tinyasr sparse-checkout set --no-cone \
       Cargo.toml src include LICENSE README.md \
-      models/en-ru-uk.tzf.gz models/silero_vad.onnx.gz \
-      models/tinylid.bin.gz models/tinypar.tpar.gz; \
+      models/en-ru-uk.tzf.gz models/zh.tzf.gz models/id-ms.tzf.gz models/ja.tzf.gz \
+      models/silero_vad.onnx.gz models/tinylid.bin.gz models/tinypar.tpar.gz; \
     git -C /src/scratch/tinyasr fetch -q --filter=blob:none --depth 1 origin "${TINYASR_COMMIT}"; \
     git -C /src/scratch/tinyasr checkout -q --detach FETCH_HEAD; \
     test "$(git -C /src/scratch/tinyasr rev-parse HEAD)" = "${TINYASR_COMMIT}"; \
@@ -105,7 +105,8 @@ RUN set -eux; \
 
 RUN set -eux; \
     mkdir -p /out/models; \
-    for name in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do \
+    for name in en-ru-uk.tzf zh.tzf id-ms.tzf ja.tzf \
+        silero_vad.onnx tinylid.bin tinypar.tpar; do \
       gzip -dc "/src/scratch/tinyasr/models/${name}.gz" > "/out/models/${name}"; \
       test -s "/out/models/${name}"; \
     done
